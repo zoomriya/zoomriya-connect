@@ -1,0 +1,30 @@
+[package]
+name = "zoomriya-link"
+description = "The apps' side of the link: finding the box at home, pairing, and streams to the box over iroh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+data-encoding.workspace = true
+futures = "0.3"
+getrandom = "0.4"
+iroh.workspace = true
+iroh-relay.workspace = true
+mainline = { version = "8", default-features = false, features = ["async"] }
+mdns-sd = "0.23"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url = "2"
+tokio.workspace = true
+tracing.workspace = true
+zoomriya-keys.workspace = true
+zoomriya-proto.workspace = true
+
+[lints]
+workspace = true

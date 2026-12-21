@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Tauri writes these when building the laptop app.
+/laptop/app/gen/

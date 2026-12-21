@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by Tauri into the Mac app's own Info.plist. -->
+<plist version="1.0">
+<dict>
+	<!-- In the menu bar only: no Dock icon. -->
+	<key>LSUIElement</key>
+	<true/>
+	<!-- Without these two, macOS hides the box from the app at home. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>ZOOMRIYA Connect looks for your box on your home network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_zoomriya-link._udp</string>
+	</array>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>fr</string>
+	</array>
+</dict>
+</plist>

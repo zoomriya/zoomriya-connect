@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The app's two windows, pairing and uninstalling: Tauri's basics and the app's own commands.",
+  "windows": [
+    "pair",
+    "uninstall"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
