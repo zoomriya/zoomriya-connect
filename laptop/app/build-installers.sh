@@ -15,6 +15,12 @@ Linux)
     PATH="$HOME/.cargo/bin:${ZOOMRIYA_TOOLS:+$ZOOMRIYA_TOOLS:}/usr/local/bin:/usr/bin:/bin"
     export PATH
     ;;
+Darwin)
+    # xz (for Tor's directory downloads) built into the app: otherwise it
+    # links to the build Mac's Homebrew copy, which no family's Mac has.
+    LZMA_API_STATIC=1
+    export LZMA_API_STATIC
+    ;;
 esac
 # Without this computer's folders (and so the builder's name) in the program.
 case "$(uname -s)" in
@@ -42,5 +48,17 @@ for target in "$@"; do
             echo "$program has this computer's folders in it" >&2
             exit 1
         fi
+    done
+    # A Mac app may use macOS's own libraries only.
+    for app in "$root/target/$target/release/bundle/macos/"*.app; do
+        [ -d "$app" ] || continue
+        program="$app/Contents/MacOS/zoomriya"
+        for arch in $(lipo -archs "$program"); do
+            outside=$(otool -arch "$arch" -L "$program" | tail -n +2 | awk '{print $1}' | grep -v -e '^/System/Library/' -e '^/usr/lib/' || true)
+            if [ -n "$outside" ]; then
+                echo "$program ($arch) needs libraries a Mac does not have: $outside" >&2
+                exit 1
+            fi
+        done
     done
 done
