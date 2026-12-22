@@ -42,6 +42,9 @@ export RUSTFLAGS CARGO_PROFILE_RELEASE_STRIP
 [ $# -gt 0 ] || set -- "$(rustc -vV | sed -n 's/^host: //p')"
 cd "$here"
 for target in "$@"; do
+    # Only this build's installers: an older version's left beside them could
+    # be checked, or shipped, by mistake.
+    rm -rf "$root/target/$target/release/bundle"
     npx --yes @tauri-apps/cli@2.13.1 build --target "$target"
     for program in "$root/target/$target/release/zoomriya" "$root/target/$target/release/zoomriya.exe"; do
         if [ -f "$program" ] && grep -qaF -e "$home" -e "$(printf %s "$home" | tr -c 'A-Za-z0-9' _)" "$program"; then
@@ -49,6 +52,13 @@ for target in "$@"; do
             exit 1
         fi
     done
+    # The Linux installers name every system library the program links to
+    # (check-linux-packages.sh): a missing one fails the build here, not the
+    # app on a laptop.
+    if [ -d "$root/target/$target/release/bundle/deb" ]; then
+        sh "$here/check-linux-packages.sh" "$root/target/$target/release/bundle/deb/"*.deb \
+            "$root/target/$target/release/bundle/rpm/"*.rpm
+    fi
     # A Mac app may use macOS's own libraries only.
     for app in "$root/target/$target/release/bundle/macos/"*.app; do
         [ -d "$app" ] || continue

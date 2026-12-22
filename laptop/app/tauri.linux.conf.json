@@ -17,11 +17,43 @@
     ],
     "linux": {
       "deb": {
-        "depends": ["libnss3-tools"],
+        "depends": [
+          "libnss3-tools",
+          "libc6",
+          "libgcc-s1",
+          "liblzma5",
+          "libcairo2",
+          "libdbus-1-3",
+          "libgdk-pixbuf-2.0-0",
+          "libglib2.0-0t64 | libglib2.0-0",
+          "libgstreamer1.0-0",
+          "libjavascriptcoregtk-4.1-0",
+          "libsoup-3.0-0"
+        ],
         "preRemoveScript": "linux/prerm.sh"
       },
       "rpm": {
-        "depends": ["nss-tools"],
+        "depends": [
+          "nss-tools",
+          "ld-linux-x86-64.so.2()(64bit)",
+          "libc.so.6()(64bit)",
+          "libdl.so.2()(64bit)",
+          "libm.so.6()(64bit)",
+          "libpthread.so.0()(64bit)",
+          "libgcc_s.so.1()(64bit)",
+          "liblzma.so.5()(64bit)",
+          "libcairo.so.2()(64bit)",
+          "libdbus-1.so.3()(64bit)",
+          "libgdk-3.so.0()(64bit)",
+          "libgdk_pixbuf-2.0.so.0()(64bit)",
+          "libgio-2.0.so.0()(64bit)",
+          "libglib-2.0.so.0()(64bit)",
+          "libgobject-2.0.so.0()(64bit)",
+          "libgstbase-1.0.so.0()(64bit)",
+          "libgstreamer-1.0.so.0()(64bit)",
+          "libjavascriptcoregtk-4.1.so.0()(64bit)",
+          "libsoup-3.0.so.0()(64bit)"
+        ],
         "preRemoveScript": "linux/prerm.sh"
       }
     }
