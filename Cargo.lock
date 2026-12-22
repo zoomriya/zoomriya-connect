@@ -10537,7 +10537,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zoomriya-connectd"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -10576,11 +10576,11 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-ffi"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "zoomriya-keys"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chacha20poly1305",
  "data-encoding",
@@ -10598,7 +10598,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-laptop"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "bytes",
@@ -10626,7 +10626,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-laptop-app"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "objc2-foundation",
@@ -10643,7 +10643,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-link"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -10666,7 +10666,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-proto"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -10675,11 +10675,11 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-punch"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "zoomriya-tor"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "arti-client",

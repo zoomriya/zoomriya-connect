@@ -12,6 +12,11 @@
 //! | Uninstall ZOOMRIYA Connect… | A window: the box forgets this laptop, then the app and all it keeps are removed |
 //! | Quit ZOOMRIYA Connect | |
 //!
+//! Starting the app, from its shortcut or the menu, opens ZOOMRIYA in the
+//! browser once it is paired; starting it again while it runs, or clicking
+//! it in the Dock or Launchpad, does the same from the copy already running
+//! (the browser may have been closed). Quit ends it.
+//!
 //! Once paired, the laptop also trusts the box's certificate authority, so the
 //! box's own addresses open without a warning ([`zoomriya_laptop::trust`]);
 //! forgetting the box and uninstalling remove it again.
@@ -403,6 +408,9 @@ fn main() -> std::process::ExitCode {
                     state.say(words.already_running);
                     return;
                 } else {
+                    // Started by the person (it never starts on its own):
+                    // what they want is ZOOMRIYA in the browser.
+                    open(&handle, Site::Apps);
                     // On its own: the system may wait for the person.
                     let s = state.clone();
                     async_runtime::spawn(async move { s.trust().await });
