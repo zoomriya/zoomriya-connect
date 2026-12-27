@@ -28,8 +28,11 @@ mod guests;
 mod link;
 mod names;
 mod net;
+mod nostr;
 mod reach;
 mod relay;
+mod web_guests;
+mod webrtc;
 
 #[cfg(test)]
 mod e2e;

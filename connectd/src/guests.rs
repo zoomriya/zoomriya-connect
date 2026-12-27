@@ -4,7 +4,8 @@
 //! | Way in | When | How |
 //! |---|---|---|
 //! | The door, `https://share.home.<domain>:8443` | The family has its own name | connectd asks the router (UPnP) to open TCP 8443 to the box; over IPv6 the router's firewall must let it in |
-//! | Otherwise | Always | Guest links work at home; away, the family sends the photos |
+//! | The viewer page on our website, `https://zoomriya.com/view/#…` | Remote access is on | The photos come straight from the box, over WebRTC ([`crate::web_guests`]) |
+//! | Otherwise | Always | Guest links work at home |
 //!
 //! The door is checked from outside, through Tor, as a stranger would see
 //! it: the viewer answers, and nothing else does.
@@ -53,20 +54,45 @@ pub struct GuestsStatus {
     pub checked_at: Option<u64>,
     /// What went wrong last.
     pub problem: Option<String>,
+    /// Guests can come in through the viewer page: a link is active and the
+    /// box listens.
+    pub web_listening: bool,
+    /// Public servers connected that introduce guests to the box.
+    pub web_introducers: usize,
 }
 
 /// Guests' state, shared with the API.
-#[derive(Debug, Default)]
-pub struct Guests(Mutex<GuestsStatus>);
+#[derive(Debug)]
+pub struct Guests {
+    status: Mutex<GuestsStatus>,
+    /// How many of the servers that introduce guests are connected.
+    pub introducers: tokio::sync::watch::Sender<usize>,
+}
+
+impl Default for Guests {
+    fn default() -> Self {
+        Self {
+            status: Mutex::default(),
+            introducers: tokio::sync::watch::Sender::new(0),
+        }
+    }
+}
 
 impl Guests {
     /// What Box Desktop shows.
     pub fn status(&self) -> GuestsStatus {
-        self.0.lock().map(|s| s.clone()).unwrap_or_default()
+        let mut s = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        s.web_introducers = *self.introducers.borrow();
+        s
+    }
+
+    /// Whether the box listens for guests of the viewer page.
+    pub fn listening(&self, on: bool) {
+        self.update(|s| s.web_listening = on);
     }
 
     fn update(&self, f: impl FnOnce(&mut GuestsStatus)) {
-        if let Ok(mut s) = self.0.lock() {
+        if let Ok(mut s) = self.status.lock() {
             f(&mut s);
         }
     }
@@ -76,6 +102,8 @@ impl Guests {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 struct ForPhotos {
     door: Option<String>,
+    /// The start of links that work from anywhere; the code follows.
+    web: Option<String>,
 }
 
 /// Writes `guests.json` for the gateway's group to read, whole or not at all.
@@ -257,6 +285,10 @@ pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
         });
         let now = ForPhotos {
             door: door.filter(|_| wanted && reachable),
+            web: ctx
+                .away
+                .on()
+                .then(|| crate::web_guests::link_start(&ctx.cfg.guest_page, &ctx.guest_key)),
         };
         if last.as_ref() != Some(&now) {
             match write_for_photos(&file, &now) {
@@ -278,6 +310,7 @@ mod tests {
         let f = dir.path().join("guests.json");
         let g = ForPhotos {
             door: Some("https://share.home.smith.ca:8443".into()),
+            web: Some("https://zoomriya.com/view/#key.".into()),
         };
         write_for_photos(&f, &g).expect("write");
         let back: serde_json::Value =

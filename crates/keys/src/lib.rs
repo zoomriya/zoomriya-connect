@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use iroh_base::{PublicKey, SecretKey, Signature};
 
 mod device;
+pub mod guest;
 pub mod pake;
 pub mod record;
 

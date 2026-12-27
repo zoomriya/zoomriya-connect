@@ -16,8 +16,8 @@ device and the box is encrypted. Its design is called Direct+.
 | Step | What happens |
 |---|---|
 | Pairing, at home | Scan the QR code on the box with the ZOOMRIYA phone app, or type the short code into ZOOMRIYA Connect on the laptop. The box adds the device to its own list. No internet needed |
-| Connecting | The app connects to the box with iroh (QUIC), over the home network, IPv6, or a port the router opened, finding it through its sealed record in the BitTorrent DHT. When no direct path works, it reaches the box's own relay through Tor, and iroh moves to a direct path once punching works |
-| Guests | With the family's own domain, guests open `share.home.<domain>:8443` and see the album viewer only |
+| Connecting | The app connects to the box with iroh (QUIC), over the home network, IPv6, or a port the router opened, finding it through its sealed record in the BitTorrent DHT. When no direct path works, it reaches the box's own relay through Tor, and iroh moves to a direct path once punching works. For punching, both sides learn their public IPv4 address from DHT nodes |
+| Guests | Guests open a link in any browser. Their browser connects directly to the box over WebRTC, introduced through sealed messages on public Nostr servers, and sees the shared albums only. With the family's own domain and an open port, links go to `share.home.<domain>:8443` instead |
 | Who gets in | The box's own list of paired devices, checked on every path and every stream. Removing a device cuts it off at once |
 | Laptops | ZOOMRIYA Connect connects; the browser shows the box at `http://zoomriya.localhost:7480` |
 
@@ -43,7 +43,8 @@ device and the box is encrypted. Its design is called Direct+.
 | `crates/tor` | Tor (Arti): the box's onion service in front of its own relay, and the apps' way to it |
 | `laptop/` | The laptop app's core and its command line (`zoomriya-laptop`) |
 | `laptop/app` | ZOOMRIYA Connect for laptops: a tray app (Tauri) that only connects; the browser shows the box |
-| `crates/punch`, `crates/ffi` | Punching and the phone app's bindings (later phases) |
+| `crates/punch` | Finding the public IPv4 address, for punching |
+| `crates/ffi` | The phone app's bindings (a later phase) |
 | `deploy/connectd.toml` | connectd's settings on the box |
 
 ## Building

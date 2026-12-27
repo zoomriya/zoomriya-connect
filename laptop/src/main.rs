@@ -131,8 +131,23 @@ async fn check_tor() -> Result<()> {
         "Reached the box through Tor in {:.1} s.",
         c.connected_in.as_secs_f64()
     );
+    println!(
+        "{}",
+        match c.seen {
+            Some(zoomriya_punch::Seen::At(a)) => format!("This network's public address: {a}."),
+            Some(zoomriya_punch::Seen::Strict(ip)) => format!(
+                "This network's public address: {ip}, with a new port for every destination. \
+                 No direct path over IPv4."
+            ),
+            None => "This network's public IPv4 address was not found.".into(),
+        }
+    );
     match c.direct_after {
-        Some(d) => println!("Moved to a direct path {:.1} s later.", d.as_secs_f64()),
+        Some(d) => println!(
+            "Moved to a direct path {:.1} s later: {}.",
+            d.as_secs_f64(),
+            c.direct_to.unwrap_or_default()
+        ),
         None => println!("Still through Tor after 30 s: no direct path found."),
     }
     Ok(())

@@ -22,6 +22,7 @@ use crate::{
     reach::Reach,
     relay::Relay,
 };
+use zoomriya_punch::Seen;
 use zoomriya_tor::Tor;
 
 /// Everything connectd shares between its parts.
@@ -36,8 +37,15 @@ pub struct Ctx {
     pub live: Mutex<Option<Live>>,
     /// The secret behind the box's record in the DHT.
     pub record: RecordSecret,
+    /// The box's guest key, in every guest link.
+    pub guest_key: zoomriya_keys::guest::GuestKey,
     /// What the box knows about being reached from away.
     pub reach: Mutex<Reach>,
+    /// Whether the box needs its public IPv4 address found, for punching:
+    /// remote access is on and the router opened no port.
+    pub punch: tokio::sync::watch::Sender<bool>,
+    /// That address, as DHT nodes saw it.
+    pub seen: tokio::sync::watch::Sender<Option<Seen>>,
     /// The box's onion address, once its relay runs behind it.
     pub onion: Mutex<Option<String>>,
     /// Whether devices may reach the box away from home.
@@ -64,7 +72,10 @@ impl Ctx {
             devices: Arc::new(Devices::open(&crate::link::devices_file(&cfg.data_dir))?),
             live: Mutex::new(None),
             record: crate::files::record_secret(&cfg.record_secret())?,
+            guest_key: crate::files::guest_key(&cfg.guest_key())?,
             reach: Mutex::default(),
+            punch: tokio::sync::watch::Sender::new(false),
+            seen: tokio::sync::watch::Sender::new(None),
             onion: Mutex::default(),
             away: Away::open(&cfg.away_file())?,
             names: Arc::new(Names::open(&cfg.names_file())?),
@@ -122,15 +133,38 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
         link.router.endpoint().clone(),
         ctx.record.clone(),
     ));
+    // Devices learn the address through the relay, and both sides punch.
+    let mut punching = relay.is_some().then(|| {
+        tokio::spawn(zoomriya_punch::keep(
+            link.router.endpoint().clone(),
+            ctx.punch.subscribe(),
+            |needed| *needed,
+            ctx.seen.clone(),
+        ))
+    });
     let naming = tokio::spawn(crate::names::keep(ctx.clone()));
     let guests = tokio::spawn(crate::guests::keep(ctx.clone(), tor.clone()));
+    let web_guests = tokio::spawn(crate::web_guests::keep(ctx.clone()));
     let mdns = announce(&ctx)
         .map_err(|e| warn!("announcing on the home network: {e:#}"))
         .ok();
-    stop.await;
+    let lost = async {
+        match &mut punching {
+            Some(p) => matches!(p.await, Ok(Err(zoomriya_punch::SocketLost))),
+            None => false,
+        }
+    };
+    let lost = tokio::select! {
+        () = stop => false,
+        true = lost => true,
+    };
     publishing.abort();
+    if let Some(p) = punching {
+        p.abort();
+    }
     naming.abort();
     guests.abort();
+    web_guests.abort();
     if let Some(m) = mdns {
         let _ = m.shutdown();
     }
@@ -143,6 +177,8 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
     if let Some(r) = relay {
         r.stop().await;
     }
+    // systemd starts connectd again, with a new socket.
+    anyhow::ensure!(!lost, "iroh lost its UDP socket");
     Ok(())
 }
 

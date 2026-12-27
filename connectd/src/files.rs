@@ -52,6 +52,13 @@ pub fn record_secret(file: &Path) -> Result<zoomriya_keys::record::RecordSecret>
     }
 }
 
+/// Reads the box's guest key, or makes one the first time.
+pub fn guest_key(file: &Path) -> Result<zoomriya_keys::guest::GuestKey> {
+    Ok(zoomriya_keys::guest::GuestKey::from_bytes(
+        key(file)?.to_bytes(),
+    ))
+}
+
 /// Reads an Ed25519 key, or makes one the first time.
 pub fn key(file: &Path) -> Result<SecretKey> {
     match std::fs::read(file) {

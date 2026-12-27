@@ -107,7 +107,7 @@ the `.local` addresses open without a warning.
 
 ## 5. Guests
 
-Guests have only a browser. With the family's own domain, they open
-`https://share.home.<domain>:8443` and see the album viewer, nothing else.
-Without one, guest links work at home, and the family sends the photos to
-guests elsewhere. See [Sharing and names](sharing-and-names.md).
+Guests have only a browser. Their link opens a viewer page, which connects
+directly to the box and shows the shared albums, nothing else. No domain and
+no open port is needed. With the family's own domain and an open port, links
+go to `https://share.home.<domain>:8443` instead. See [Sharing and names](sharing-and-names.md).

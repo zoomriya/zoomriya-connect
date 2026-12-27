@@ -11,7 +11,30 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 |---|---|
 | With the family's own name, the router opened the guest port | ✅ `https://share.home.<domain>:8443/photos/view/<code>`, from anywhere |
 | The same over IPv6 | ✅ For guests with IPv6, once the router's IPv6 firewall lets TCP 8443 in |
-| Without an own name, or the router refused the port | Works at home; for guests elsewhere, the family sends the photos |
+| Without an own name, or the router refused the port | ✅ `https://zoomriya.com/view/#<box's guest key>.<code>`: the guest's browser connects directly to the box |
+| Remote access is off | Works at home only |
+
+### Directly from the guest's browser
+
+| Step | What happens |
+|---|---|
+| The link | Everything after `#` stays in the browser: the website hosting the viewer page never receives it. The page is plain files, with no server part |
+| The offer | The browser makes a WebRTC offer, seals it to the box's guest key and leaves it on public Nostr servers, under a topic that changes daily. The messages are of the kind servers pass on and do not keep |
+| The answer | The box, listening on the same servers, opens the offer and answers, sealed, under a topic only that guest and the box can work out |
+| The connection | Both sides punch and connect directly (WebRTC data channel, DTLS 1.3 or 1.2). Requests go over it to Photos' guest API; every other address is refused |
+| Public addresses | The browser asks a public STUN server; the box asks DHT nodes, from the same socket |
+
+| Guest's and home's networks | |
+|---|---|
+| Ordinary home internet and Wi-Fi, also when the router changes ports | ✅ About 2 seconds |
+| Both have IPv6 | ✅ Whatever IPv4 does |
+| IPv4 only, and either side uses a new port for every destination (some mobile networks and company networks) | ❌ The page says so and suggests another network. There is no relay for guests |
+
+| Limit | |
+|---|---|
+| When the box listens | Only while a guest link is on and remote access is on |
+| Guests at once | 40 new connections a minute; an offer is answered once, and within 15 minutes |
+| What the page accepts from a box | Data, pictures and music, never a page or a script |
 
 | The guest port | |
 |---|---|
@@ -19,7 +42,7 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 | What answers | The apps' gateway's guest-only site: `/photos/view/…`, its files, and Photos' guest API; every other address is "Not here" |
 | Opened by | connectd, asking the router (UPnP) while the family has its own name and remote access is on; closed when either goes |
 | Checked | By the box, from outside through Tor, as a stranger: the viewer answers, a family page does not. Box Desktop shows the result |
-| Links | Photos makes them through the port once the box has checked it (`/zoomriya/guests.json`) |
+| Links | Photos makes them through the port once the box has checked it, else with the viewer page (`/zoomriya/guests.json`) |
 
 Links for Tor Browser are not offered for now.
 

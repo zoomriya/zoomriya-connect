@@ -31,6 +31,17 @@ pub struct Config {
     /// Where Photos reads the guest links' addresses (crate::guests).
     #[serde(default = "guests_file")]
     pub guests_file: PathBuf,
+    /// The gateway's guests-only site, for guests who come in over WebRTC
+    /// (crate::web_guests).
+    #[serde(default = "guests_socket")]
+    pub guests_socket: PathBuf,
+    /// The empty viewer page guest links open.
+    #[serde(default = "guest_page")]
+    pub guest_page: String,
+    /// Public Nostr servers that pass on guests' sealed offers and answers.
+    /// The viewer page uses the same ones.
+    #[serde(default = "introducers")]
+    pub introducers: Vec<String>,
 }
 
 /// One of the box's web servers.
@@ -56,6 +67,23 @@ fn data_dir() -> PathBuf {
 }
 fn guests_file() -> PathBuf {
     PathBuf::from("/run/zoomriya-link/guests.json")
+}
+fn guests_socket() -> PathBuf {
+    PathBuf::from("/run/zoomriya-link/guests.sock")
+}
+fn guest_page() -> String {
+    "https://zoomriya.com/view/".into()
+}
+fn introducers() -> Vec<String> {
+    [
+        "wss://relay.snort.social",
+        "wss://nos.lol",
+        "wss://relay.primal.net",
+        "wss://nostr.mom",
+        "wss://offchain.pub",
+    ]
+    .map(Into::into)
+    .to_vec()
 }
 fn yes() -> bool {
     true
@@ -135,6 +163,11 @@ impl Config {
     /// Whether remote access away from home is on.
     pub fn away_file(&self) -> PathBuf {
         self.data_dir.join("away.json")
+    }
+
+    /// The box's guest key, in every guest link.
+    pub fn guest_key(&self) -> PathBuf {
+        self.data_dir.join("guest.key")
     }
 
     /// The file holding the secret behind the box's DHT record.

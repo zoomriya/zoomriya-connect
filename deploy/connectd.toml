@@ -9,6 +9,20 @@ port = 443
 # Box Desktop's way in.
 api_socket = "/run/zoomriya-connect/api.sock"
 
+# Guests' browsers (guest links): the apps' gateway's guests-only site, the
+# viewer page their links open, and the public servers that pass on the sealed
+# messages by which a browser and the box find each other. The viewer page
+# uses the same servers.
+guests_socket = "/run/zoomriya-link/guests.sock"
+guest_page = "https://zoomriya.com/view/"
+introducers = [
+    "wss://relay.snort.social",
+    "wss://nos.lol",
+    "wss://relay.primal.net",
+    "wss://nostr.mom",
+    "wss://offchain.pub",
+]
+
 # The box's web servers paired devices reach, by the names the apps ask for:
 # plain HTTP on sockets only connectd and those servers may open (group
 # zoomriya-link). The laptop app shows them at zoomriya.localhost:7480 and

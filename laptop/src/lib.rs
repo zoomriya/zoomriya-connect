@@ -212,6 +212,10 @@ pub struct TorCheck {
     pub connected_in: Duration,
     /// How long until iroh moved to a direct path, if it did.
     pub direct_after: Option<Duration>,
+    /// The direct path's address at the box.
+    pub direct_to: Option<String>,
+    /// How the internet sees this laptop over IPv4, if found.
+    pub seen: Option<zoomriya_punch::Seen>,
 }
 
 /// Reaches the box only through its relay over Tor, as from a home with no
@@ -225,6 +229,14 @@ pub async fn check_tor(store: &Store, watch: Duration) -> Result<TorCheck> {
     );
     let (ep, relay) = endpoint(store, &paired).await?;
     let relay = relay.context("no relay")?;
+    let (seen, _) = tokio::sync::watch::channel(None);
+    let (_wanted, wanted) = tokio::sync::watch::channel(());
+    let punching = tokio::spawn(zoomriya_punch::keep(
+        ep.clone(),
+        wanted,
+        |()| true,
+        seen.clone(),
+    ));
     let start = std::time::Instant::now();
     let to = iroh::EndpointAddr::new(paired.key.0);
     let conn = match tokio::time::timeout(
@@ -245,9 +257,11 @@ pub async fn check_tor(store: &Store, watch: Duration) -> Result<TorCheck> {
     };
     let connected_in = start.elapsed();
     let mut direct_after = None;
+    let mut direct_to = None;
     let until = std::time::Instant::now() + watch;
     while std::time::Instant::now() < until {
-        if conn.paths().iter().any(|p| p.is_selected() && p.is_ip()) {
+        if let Some(p) = conn.paths().iter().find(|p| p.is_selected() && p.is_ip()) {
+            direct_to = Some(format!("{:?}", p.remote_addr()));
             direct_after = Some(start.elapsed() - connected_in);
             break;
         }
@@ -255,9 +269,13 @@ pub async fn check_tor(store: &Store, watch: Duration) -> Result<TorCheck> {
     }
     conn.close(0u32.into(), b"bye");
     ep.close().await;
+    punching.abort();
+    let seen = *seen.borrow();
     Ok(TorCheck {
         connected_in,
         direct_after,
+        direct_to,
+        seen,
     })
 }
 

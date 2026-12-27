@@ -30,6 +30,7 @@ use tracing::{info, warn};
 use zoomriya_keys::record::{MAX_ADDRS, RecordSecret};
 use zoomriya_link::dht::Dht;
 use zoomriya_proto::addrs::is_public;
+use zoomriya_punch::Seen;
 
 use crate::{daemon::Ctx, net};
 
@@ -51,6 +52,12 @@ pub struct Reach {
     /// A second NAT before the internet (the provider's CGNAT, or a router
     /// behind another): `None` when the router did not say.
     pub double_nat: Option<bool>,
+    /// The address and port the internet sees the box's link come from, when
+    /// the router opened no port: devices punch through to it.
+    pub punch: Option<SocketAddr>,
+    /// The router (or the provider's) uses a new port for every destination:
+    /// no punching over IPv4. `None` until known.
+    pub strict: Option<bool>,
     /// What the record holds.
     pub published: Vec<SocketAddr>,
     /// When it was last published.
@@ -139,6 +146,16 @@ pub async fn keep_published(ctx: Arc<Ctx>, endpoint: Endpoint, record: RecordSec
             outside.ipv4.map(|a| *a.ip()),
             ctx.cfg.port,
         );
+        let needed = ctx.away.on() && reach.port_mapped.is_none();
+        ctx.punch
+            .send_if_modified(|n| std::mem::replace(n, needed) != needed);
+        if needed {
+            (reach.punch, reach.strict) = match *ctx.seen.borrow() {
+                Some(Seen::At(a)) => (Some(SocketAddr::V4(a)), Some(false)),
+                Some(Seen::Strict(_)) => (None, Some(true)),
+                None => (None, None),
+            };
+        }
         let now = crate::now();
         if !ctx.away.on() {
             // Remote access is off: nothing to find from away.

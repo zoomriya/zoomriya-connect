@@ -11,7 +11,8 @@
 //! | Looked up | The home network (mDNS) and the box's record in the DHT |
 //!
 //! Through the relay, iroh punches a direct path and moves to it without
-//! dropping the connection.
+//! dropping the connection. For that, the public IPv4 address of this network
+//! is found while no direct path is up ([`zoomriya_punch`]).
 
 use std::{
     net::SocketAddr,
@@ -25,7 +26,7 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream},
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{Relay, connect_through, dht::Dht, find};
 use zoomriya_keys::{PublicKey, record::RecordSecret};
@@ -93,6 +94,7 @@ pub struct Client {
     dht: tokio::sync::OnceCell<Dht>,
     path: tokio::sync::watch::Sender<Path>,
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    punching: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -139,6 +141,7 @@ impl Client {
             dht: tokio::sync::OnceCell::new(),
             path: tokio::sync::watch::Sender::new(Path::Down),
             keeper: Mutex::new(None),
+            punching: Mutex::new(None),
         }
     }
 
@@ -174,6 +177,27 @@ impl Client {
         });
         if let Ok(mut k) = self.keeper.lock()
             && let Some(old) = k.replace(task)
+        {
+            old.abort();
+        }
+        // Both sides learn each other's addresses through the relay, so
+        // without one there is nobody to tell.
+        if self.relay.is_none() {
+            return;
+        }
+        let finding = zoomriya_punch::keep(
+            self.ep.clone(),
+            self.path.subscribe(),
+            |path| *path != Path::Direct,
+            tokio::sync::watch::Sender::new(None),
+        );
+        let task = tokio::spawn(async move {
+            if finding.await.is_err() {
+                warn!("no direct path until the network changes: iroh lost its UDP socket");
+            }
+        });
+        if let Ok(mut p) = self.punching.lock()
+            && let Some(old) = p.replace(task)
         {
             old.abort();
         }
@@ -222,6 +246,9 @@ impl Client {
     pub async fn close(&self) {
         if let Some(k) = self.keeper.lock().ok().and_then(|mut k| k.take()) {
             k.abort();
+        }
+        if let Some(p) = self.punching.lock().ok().and_then(|mut p| p.take()) {
+            p.abort();
         }
         if let Some(c) = self.conn.lock().await.take() {
             c.close(0u32.into(), b"bye");

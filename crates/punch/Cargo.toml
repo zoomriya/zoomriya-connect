@@ -1,11 +1,27 @@
 [package]
 name = "zoomriya-punch"
-description = "STUN and hole punching"
+description = "Finding an endpoint's public IPv4 address, so iroh can punch a direct path"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+[dependencies]
+anyhow.workspace = true
+getrandom = "0.4"
+iroh.workspace = true
+socket2 = "0.6"
+tokio.workspace = true
+tracing.workspace = true
+zoomriya-proto.workspace = true
+
+# As the workspace, but for one line in src/share.rs, which has to reach
+# iroh's own socket.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

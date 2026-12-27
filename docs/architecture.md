@@ -16,7 +16,8 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `crates/tor` | The box and the apps | Tor through Arti: the box's onion services, the apps' proxy to the box's relay, bridges |
 | `laptop/` | Laptops | The laptop app's core and command line: the browser server on `*.localhost:7480` |
 | `laptop/app` | Laptops | The tray app (Tauri) |
-| `crates/ffi`, `crates/punch` | — | The phone app's bindings and extra punching (later) |
+| `crates/punch` | The box and the apps | The public IPv4 address and port, as DHT nodes see it, given to iroh for punching: asked from another port first, and on Linux from iroh's own if the router changes port numbers |
+| `crates/ffi` | — | The phone app's bindings (later) |
 
 ## connectd, module by module
 
@@ -30,6 +31,8 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `away.rs` | Remote access away from home, on or off |
 | `names.rs`, `dns_update.rs` | The family's own name: RFC 2136 updates with a TSIG key, Let's Encrypt through the DNS check, the certificate logs |
 | `guests.rs` | The guests' port (TCP 8443) on the router, checked from outside through Tor; `guests.json` for Photos |
+| `web_guests.rs`, `nostr.rs` | Guests' browsers: sealed offers and answers over public Nostr servers, while a guest link is on (`crates/keys/src/guest.rs` seals them) |
+| `webrtc.rs` | Their connections: one UDP socket, str0m, and requests passed on to the gateway's guests-only site |
 | `api.rs` | Box Desktop's API on a Unix socket (group `zoomriya-connect-api`) |
 
 ### Its API
@@ -41,7 +44,7 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `POST /v1/pairing`, `DELETE /v1/pairing` | Pairing codes |
 | `PUT /v1/away` | Remote access on or off |
 | `GET`, `PUT`, `DELETE /v1/names` | The family's own name (the key is never shown) |
-| `GET /v1/guests` | The guests' port |
+| `GET /v1/guests` | The guests' port, and whether the box listens for guests' browsers |
 
 Box Desktop passes on only these routes, for a signed-in admin; removing a
 device and changing the own name ask for the password again
@@ -58,7 +61,8 @@ device and changing the own name ask for the password again
 | `tor/`, `tor-cache/` | Tor's state (the onion service's key) and cache | connectd |
 | `acme.json`, `certificates.json` | The Let's Encrypt account; the certificates it asked for | connectd |
 | `certificate/connect.pem` | The own name's certificate and key | The OS agent, which serves it |
-| `/run/zoomriya-link/guests.json` | The guests' port's address, once it works | The apps' gateway (group `zoomriya-link`) |
+| `guest.key` | The guest key (X25519); its public half is in guest links | connectd |
+| `/run/zoomriya-link/guests.json` | The guests' port's address, once it works; the start of links to the viewer page | The apps' gateway (group `zoomriya-link`) |
 
 ## On the wire
 
@@ -66,6 +70,7 @@ device and changing the own name ask for the password again
 |---|---|
 | Device ↔ box | iroh (QUIC, TLS 1.3), keyed to the box key and the device's link key; ALPN `zoomriya/link/1` |
 | Streams | One control stream (hello, the box's addresses), one stream per web request, named by target (`apps`, `desktop`) |
+| Guest's browser ↔ box | WebRTC data channel `zoomriya-guest`: a request is JSON (`id`, `method`, `path`, `body`); the answer is JSON (`id`, `status`, `type`, `length`), then binary parts |
 | To the box's web servers | Plain HTTP on Unix sockets in `/run/zoomriya-link/` (group `zoomriya-link`) |
 | The DHT record | BEP 44 mutable item; key changes daily from `record.key`; ChaCha20-Poly1305 sealed; at most 8 addresses |
 | Through Tor | iroh's relay protocol over HTTP to `<onion>:80`, through the app's CONNECT proxy, which reaches only that address |
@@ -77,6 +82,6 @@ device and changing the own name ask for the password again
 |---|---|---|
 | The box | Its devices and their keys | Anything about other homes |
 | A paired device | The box's key, addresses, record secret, onion address | Other devices' keys |
-| The DHT | Sealed records under keys that change daily | Which box, which family, the addresses |
+| The DHT | Sealed records under keys that change daily; questions from the public address, with a new random ID each time | Which box, which family, the addresses |
 | Tor relays | That someone reaches an onion service | Who, and what is said (iroh's encryption inside Tor's) |
 | ZOOMRIYA | Nothing | Everything: there is no ZOOMRIYA server |

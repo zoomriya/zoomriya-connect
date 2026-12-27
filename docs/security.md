@@ -24,6 +24,9 @@ ZOOMRIYA server to trust, break into, or switch off.
 | A program on the laptop reaches the box | The laptop app listens on loopback only, answers only its two names, and needs a cookie set by a one-time link from the app |
 | A web page on the laptop rebinds DNS | Only `zoomriya.localhost:7480` and `zoomriyabox.localhost:7480` are answered |
 | Guests see family data | Their port (TCP 8443) serves the album viewer and its guest API only; the box checks this from outside through Tor |
+| A guest's browser asks for more than the album | Requests pass only to the gateway's guests-only site, and only to Photos' guest API; the link's code and its end date are checked there |
+| The Nostr servers watch or change messages | They see sealed messages from throwaway keys, under topics that change daily, and the addresses of the box and the guest. A changed message does not open; the connection's certificate is inside the sealed messages |
+| The website with the viewer page is changed by an attacker | It could read the links opened on it from then on, and so those albums. It holds nothing itself, and paired devices never use it |
 | Someone gets a certificate for the family's own name | A CAA record limited to the box's account (Box Desktop shows it); the box reads the certificate logs daily and warns of certificates it did not ask for |
 
 ## Keys
@@ -34,6 +37,7 @@ ZOOMRIYA server to trust, break into, or switch off.
 | Device's link key (Ed25519) | The device | Never |
 | Device key (P-256) | The device; the keychain or secure hardware later | Never; it vouches for the link key at pairing |
 | Record secret | The box and paired devices | Given at pairing, inside the encrypted pairing connection |
+| Guest key (X25519) | The box | Never; guest links carry its public half |
 | Onion service key | The box (`tor/`) | Never |
 | Own name's DNS key (TSIG) | The box (`names.json`, connectd only) | Never; Box Desktop never shows it again |
 | Certificate key | The box | Never; the gateway reads it to serve HTTPS |

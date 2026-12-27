@@ -132,6 +132,17 @@ are not signed, so macOS and Windows warn when they are opened.
 | The laptop set to French | The menu and the window are in French | The same |
 | After sleep, and on another network | Connects again by itself | The same |
 
+## Guests' browsers
+
+27 December 2026, on one computer:
+
+| Check | Result |
+|---|---|
+| Chromium, Firefox and WebKit on the box's own network, through the public servers | ✅ Albums open and play |
+| Chromium behind one simulated router, the box behind another, no port open: ordinary routers, routers that change the port (either side, both) | ✅ Direct, about 2 seconds |
+| Routers that use a new port for every destination, IPv4 only | ❌ As expected; the page says so |
+| The same routers, with IPv6 on both sides | ✅ Direct over IPv6 |
+
 ## Still to check
 
 | Check | Needs |
@@ -141,3 +152,14 @@ are not signed, so macOS and Windows warn when they are opened.
 | Bridges | A network that blocks Tor |
 | The family's own name end to end | A real domain, its DNS server's TSIG key, Let's Encrypt |
 | The guest port from outside | A router that opens it |
+| A guest's browser between two real networks | A phone on mobile data |
+
+## Finding the public IPv4 address
+
+`cargo test -p zoomriya-punch` covers it, but for one test that changes the
+network it runs in. It needs a network of its own, and takes about 30 seconds:
+
+```sh
+cargo test -p zoomriya-punch --no-run   # prints the test program's path
+unshare -Urn <that path> iroh_keeps_its_socket --ignored
+```
