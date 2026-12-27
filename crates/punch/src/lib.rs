@@ -218,15 +218,17 @@ impl Looker {
     /// else from its own.
     async fn look(&mut self, port: u16) -> Result<Option<Found>, SocketLost> {
         let votes = self.ask(Way::Beside).await?;
-        let mut found = judge(&votes, port).map(|seen| Found {
+        let found = judge(&votes, port).map(|seen| Found {
             seen,
             shared: false,
         });
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if found.is_none() && votes.len() >= LEAST {
+        let found = if found.is_none() && votes.len() >= LEAST {
             let votes = self.ask(Way::Share(port)).await?;
-            found = judge(&votes, port).map(|seen| Found { seen, shared: true });
-        }
+            judge(&votes, port).map(|seen| Found { seen, shared: true })
+        } else {
+            found
+        };
         debug!(
             answers = votes.len(),
             ?found,
