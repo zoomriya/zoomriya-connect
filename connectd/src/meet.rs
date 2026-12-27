@@ -12,6 +12,10 @@
 //! | 2 | The box checks its device list, and sends to those addresses: its router now lets the device's packets in |
 //! | 3 | It answers with its own addresses, and the device connects as always, its link key checked |
 //!
+//! Behind a strict router that counts up, the box also says which ports that
+//! router may have used for step 2 ([`zoomriya_punch::counter`]). A device
+//! behind one says the same, once it has sent towards the box.
+//!
 //! The box listens only while remote access is on, and a device is paired or
 //! a guest link is active.
 
@@ -32,6 +36,7 @@ use zoomriya_keys::{
     record::{MAX_ADDRS, day},
 };
 use zoomriya_proto::addrs::is_public;
+use zoomriya_punch::{Seen, counter::Counter};
 
 use crate::daemon::Ctx;
 
@@ -138,6 +143,7 @@ pub async fn devices(ctx: Arc<Ctx>, ep: Endpoint) {
     let mut got = ctx.meet.got.subscribe();
     let mut gate = Gate::default();
     let mut knocks = tokio::task::JoinSet::new();
+    let counter = Arc::new(Counter::default());
     loop {
         let sealed = match got.recv().await {
             Ok(s) => s,
@@ -163,25 +169,55 @@ pub async fn devices(ctx: Arc<Ctx>, ep: Endpoint) {
             warn!("too many devices asking at once");
             continue;
         }
-        let to = public(offer.addrs);
-        info!(device = %device.name, addresses = to.len(), "asks to connect");
-        let answer = Answer {
-            addrs: ours(&ctx, &ep),
-        };
-        if !to.is_empty() {
-            knocks.spawn(knock(ep.clone(), offer.device, to));
-        }
-        let sent = answer
-            .seal(&ctx.record, &offer.answer)
-            .map_err(anyhow::Error::from)
-            .and_then(|a| zoomriya_meet::event(&offer.answer, &a, crate::now()));
-        match sent {
-            Ok(m) => {
-                let _ = ctx.meet.out.send(m);
+        info!(
+            device = %device.name,
+            addresses = offer.addrs.len(),
+            guessed = offer.guessed.len(),
+            "asks to connect"
+        );
+        let (ctx, ep, counter) = (ctx.clone(), ep.clone(), counter.clone());
+        knocks.spawn(async move {
+            if let Err(e) = answer(&ctx, &ep, &counter, offer).await {
+                warn!("answering {}: {e:#}", device.name);
             }
-            Err(e) => warn!("answering {}: {e:#}", device.name),
-        }
+        });
     }
+}
+
+/// Sends towards the device, and tells it where the box is.
+async fn answer(ctx: &Ctx, ep: &Endpoint, counter: &Counter, offer: Offer) -> Result<()> {
+    let mut to = public(offer.addrs);
+    // Behind a strict router, the one address the port is found for.
+    let v4 = to.iter().find_map(|a| match a {
+        SocketAddr::V4(a) => Some(*a),
+        SocketAddr::V6(_) => None,
+    });
+    to.extend(offer.guessed.into_iter().filter(|a| is_public(a.ip())));
+    let mut knocking = tokio::task::JoinSet::new();
+    let mut start = || {
+        if !to.is_empty() {
+            knocking.spawn(knock(ep.clone(), offer.device, std::mem::take(&mut to)));
+        }
+    };
+    let strict = matches!(*ctx.seen.borrow(), Some(Seen::Strict(_)));
+    let guessed = match v4 {
+        Some(v4) if strict => counter.around(v4, start).await,
+        _ => {
+            start();
+            Vec::new()
+        }
+    };
+    let sealed = Answer {
+        addrs: ours(ctx, ep),
+        guessed: guessed.into_iter().map(SocketAddr::V4).collect(),
+    }
+    .seal(&ctx.record, &offer.answer)?;
+    let _ = ctx
+        .meet
+        .out
+        .send(zoomriya_meet::event(&offer.answer, &sealed, crate::now())?);
+    while knocking.join_next().await.is_some() {}
+    Ok(())
 }
 
 fn public(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {

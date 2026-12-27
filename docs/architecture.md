@@ -16,7 +16,7 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `crates/tor` | The box and the apps | Tor through Arti: the box's onion services, the apps' proxy to the box's relay, bridges |
 | `laptop/` | Laptops | The laptop app's core and command line: the browser server on `*.localhost:7480` |
 | `laptop/app` | Laptops | The tray app (Tauri) |
-| `crates/punch` | The box and the apps | The public IPv4 address and port, as DHT nodes see it, given to iroh for punching: asked from another port first, and on Linux from iroh's own if the router changes port numbers |
+| `crates/punch` | The box and the apps | The public IPv4 address and port, as DHT nodes see it, given to iroh for punching: asked from another port first, and on Linux from iroh's own if the router changes port numbers. For routers that use a new port for every destination and count up, the ports they just used (`counter.rs`) |
 | `crates/meet` | The box and the apps | Small sealed messages through public Nostr servers, for devices and guests' browsers that want to connect |
 | `crates/ffi` | — | The phone app's bindings (later) |
 

@@ -11,11 +11,14 @@
 //! | `share`, if it changes them: ask from iroh's own port | Linux, the box among it | The router uses one port for every destination |
 //!
 //! A strict router uses a new port for every destination: no address holds
-//! then, and the connection stays on the relay unless IPv6 works.
+//! then. If it counts up, [`counter`] tells the port it used, for the other
+//! side to send to; if not, the connection stays on the relay unless IPv6
+//! works.
 //! IPv6 needs none of this: iroh knows those addresses itself.
 
 mod ask;
 mod beside;
+pub mod counter;
 pub mod own;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod share;
@@ -61,7 +64,7 @@ pub enum Seen {
     /// At this address, whoever it talks to: punching can work.
     At(SocketAddrV4),
     /// At this address with a port that changes with every destination:
-    /// punching cannot work over IPv4.
+    /// punching over IPv4 needs [`counter`].
     Strict(Ipv4Addr),
 }
 

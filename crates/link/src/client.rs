@@ -37,7 +37,7 @@ use zoomriya_keys::{
 };
 use zoomriya_proto::addrs::is_public;
 use zoomriya_proto::link::{FromBox, LINK_ALPN, MAX_LINE, STREAM_CONTROL, STREAM_WEB, ToBox};
-use zoomriya_punch::Seen;
+use zoomriya_punch::{Seen, counter::Counter};
 
 /// The link's protocol version.
 const VERSION: u32 = 1;
@@ -127,6 +127,8 @@ pub struct Client {
     punching: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// This network's public IPv4 address.
     seen: tokio::sync::watch::Sender<Option<Seen>>,
+    /// Which ports a strict router uses.
+    counter: Counter,
     servers: Vec<String>,
     trouble: tokio::sync::watch::Sender<Option<Trouble>>,
 }
@@ -177,6 +179,7 @@ impl Client {
             keeper: Mutex::new(None),
             punching: Mutex::new(None),
             seen: tokio::sync::watch::Sender::new(None),
+            counter: Counter::default(),
             servers: zoomriya_meet::SERVERS.map(String::from).to_vec(),
             trouble: tokio::sync::watch::Sender::new(None),
         }
@@ -413,6 +416,8 @@ impl Client {
         tokio::pin!(end);
         let mut trying: Option<Dialling<'_>> = None;
         let mut heard = false;
+        let guessed = tokio::sync::watch::Sender::new(Vec::new());
+        let mut guess = guessed.subscribe();
         loop {
             tokio::select! {
                 () = &mut end => {
@@ -426,28 +431,21 @@ impl Client {
                     info!("not introduced: {why}");
                     anyhow::bail!(why);
                 }
-                _ = again.tick() => self.offer(secret, &answer_at, &out)?,
+                _ = again.tick() => self.offer(secret, &answer_at, &guessed, &out)?,
                 // A server that came up later, or a new address, has not
                 // heard the offer.
-                r = up.changed() => { r?; self.offer(secret, &answer_at, &out)?; }
-                r = seen.changed() => { r?; self.offer(secret, &answer_at, &out)?; }
+                r = up.changed() => { r?; self.offer(secret, &answer_at, &guessed, &out)?; }
+                r = seen.changed() => { r?; self.offer(secret, &answer_at, &guessed, &out)?; }
+                r = guess.changed() => { r?; self.offer(secret, &answer_at, &guessed, &out)?; }
                 Some(m) = got.recv(), if trying.is_none() => {
                     let Ok(answer) = Answer::open(&m, secret, &answer_at) else { continue };
                     debug!(addrs = ?answer.addrs, "the box answered on a public server");
-                    if answer.addrs.is_empty() {
+                    if answer.addrs.is_empty() && answer.guessed.is_empty() {
                         continue;
                     }
                     heard = true;
                     self.note_addrs(&answer.addrs);
-                    let to = EndpointAddr::from_parts(
-                        self.box_key,
-                        answer.addrs.into_iter().map(TransportAddr::Ip),
-                    );
-                    trying = Some(Box::pin(async move {
-                        Ok(tokio::time::timeout(CONNECT, self.ep.connect(to, LINK_ALPN))
-                            .await
-                            .context("no direct path")??)
-                    }));
+                    trying = Some(Box::pin(self.dial_answer(answer, guessed.clone())));
                 }
                 r = async {
                     match trying.as_mut() {
@@ -468,11 +466,44 @@ impl Client {
         }
     }
 
+    /// Connects to where the box says it is. Behind a strict router, says in
+    /// `guessed` where the box may see this device.
+    async fn dial_answer(
+        &self,
+        answer: Answer,
+        guessed: tokio::sync::watch::Sender<Vec<SocketAddr>>,
+    ) -> Result<Connection> {
+        // The box's own punched address: its record's port is a guess, while
+        // nothing says its router opened it.
+        let v4 = answer.addrs.iter().rev().find_map(|a| match a {
+            SocketAddr::V4(a) => Some(*a),
+            SocketAddr::V6(_) => None,
+        });
+        let all = answer.addrs.into_iter().chain(answer.guessed);
+        let to = EndpointAddr::from_parts(self.box_key, all.map(TransportAddr::Ip));
+        let ep = self.ep.clone();
+        let mut dialling = tokio::task::JoinSet::new();
+        let start = || {
+            dialling.spawn(async move { ep.connect(to, LINK_ALPN).await });
+        };
+        let strict = matches!(*self.seen.borrow(), Some(Seen::Strict(_)));
+        match v4 {
+            Some(v4) if strict => {
+                let ports = self.counter.around(v4, start).await;
+                guessed.send_replace(ports.into_iter().map(SocketAddr::V4).collect());
+            }
+            _ => start(),
+        }
+        let r = tokio::time::timeout(CONNECT, dialling.join_next()).await;
+        Ok(r.context("no direct path")?.context("not dialled")???)
+    }
+
     /// Leaves an offer with every address the box could send to.
     fn offer(
         &self,
         secret: &RecordSecret,
         answer_at: &str,
+        guessed: &tokio::sync::watch::Sender<Vec<SocketAddr>>,
         out: &tokio::sync::broadcast::Sender<String>,
     ) -> Result<()> {
         let now = std::time::SystemTime::now()
@@ -493,6 +524,7 @@ impl Client {
             time: now,
             device: self.ep.id(),
             addrs,
+            guessed: guessed.borrow().clone(),
             answer: answer_at.to_owned(),
         }
         .seal(secret, self.ep.secret_key(), &self.box_key)?;

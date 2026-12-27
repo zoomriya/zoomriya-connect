@@ -26,6 +26,9 @@ use crate::{
     record::{MAX_ADDRS, RecordSecret},
 };
 
+/// Most guessed addresses in one message.
+pub const MAX_GUESSED: usize = 24;
+
 const OFFER: &[u8] = b"zoomriya meet offer v1";
 const ANSWER: &[u8] = b"zoomriya meet answer v1";
 
@@ -38,6 +41,9 @@ pub struct Offer {
     pub device: PublicKey,
     /// Where the device is.
     pub addrs: Vec<SocketAddr>,
+    /// Where it may be too, behind a strict router: one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guessed: Vec<SocketAddr>,
     /// The topic for the box's answer.
     pub answer: String,
 }
@@ -47,6 +53,10 @@ pub struct Offer {
 pub struct Answer {
     /// Where the box is.
     pub addrs: Vec<SocketAddr>,
+    /// Where it may be too, for this device only, behind a strict router:
+    /// one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guessed: Vec<SocketAddr>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,6 +136,7 @@ impl Offer {
             return Err(KeyError::Malformed);
         }
         offer.addrs.truncate(MAX_ADDRS);
+        offer.guessed.truncate(MAX_GUESSED);
         Ok(offer)
     }
 }
@@ -142,6 +153,7 @@ impl Answer {
         let plain = open(secret, &[ANSWER, topic.as_bytes()].concat(), sealed)?;
         let mut a: Self = serde_json::from_slice(&plain).map_err(|_| KeyError::Malformed)?;
         a.addrs.truncate(MAX_ADDRS);
+        a.guessed.truncate(MAX_GUESSED);
         Ok(a)
     }
 }
@@ -162,6 +174,7 @@ mod tests {
             time: 1_800_000_000,
             device: link.public(),
             addrs: vec!["203.0.113.7:4000".parse().expect("address")],
+            guessed: Vec::new(),
             answer: new_topic().expect("topic"),
         };
         let at =
@@ -179,6 +192,7 @@ mod tests {
 
         let answer = Answer {
             addrs: vec!["[2001:db8::1]:443".parse().expect("address")],
+            guessed: vec!["203.0.113.8:4001".parse().expect("address"); MAX_GUESSED],
         };
         let sealed = answer.seal(&secret, &offer.answer).expect("seal");
         assert_eq!(

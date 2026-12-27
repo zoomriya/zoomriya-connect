@@ -143,9 +143,14 @@ pretend public server:
 | Ordinary; the box's changes the port; both change it | ✅ Direct in 1.6 to 2.2 s |
 | The laptop's changes the port | ✅ Direct in 3.2 and 8.2 s |
 | A new port for every destination on both sides, with IPv6 | ✅ Direct in 1.6 and 2.6 s |
-| A new port for every destination on either side, IPv4 only | ❌ As expected: only the relay through Tor works |
+| A new port for every destination, counting up, on one side; IPv4 only | ✅ Direct in 1.7 to 2.6 s, also with 60 other connections a second in the home |
+| The same on both sides, or ports picked at random on either; IPv4 only | ❌ As expected: only the relay through Tor works |
 | Ordinary, with the public servers turned off | ❌ As expected: nothing introduces them |
 | The laptop not on the box's list; remote access off | ❌ As expected: refused |
+
+The port a counting router uses, found on a real one: right 12 times of 12,
+with 1 to 9 ports named (`cargo test -p zoomriya-punch on_this_network --
+--ignored --nocapture`).
 
 ## Guests' browsers
 

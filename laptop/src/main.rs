@@ -137,7 +137,7 @@ async fn check_tor() -> Result<()> {
             Some(zoomriya_punch::Seen::At(a)) => format!("This network's public address: {a}."),
             Some(zoomriya_punch::Seen::Strict(ip)) => format!(
                 "This network's public address: {ip}, with a new port for every destination. \
-                 No direct path over IPv4."
+                 Over IPv4, a direct path only if the ports count up."
             ),
             None => "This network's public IPv4 address was not found.".into(),
         }
