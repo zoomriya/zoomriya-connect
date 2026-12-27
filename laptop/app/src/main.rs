@@ -357,11 +357,30 @@ fn main() -> std::process::ExitCode {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "ZOOMRIYA Connect");
     let words = words::for_this_laptop();
 
-    let app = tauri::Builder::default()
-        // Opening the app again opens ZOOMRIYA from the copy already running.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            open(app, Site::Apps)
-        }))
+    // Opening the app again opens ZOOMRIYA from the copy already running.
+    #[cfg(target_os = "linux")]
+    let only = match default_dir().map(|d| zoomriya_laptop::single::only(&d)) {
+        Ok(Ok(Some(only))) => Some(only),
+        Ok(Ok(None)) => {
+            tracing::info!("already running: asked that copy to open");
+            return std::process::ExitCode::SUCCESS;
+        }
+        Ok(Err(e)) => {
+            warn!("whether the app is already running: {e}");
+            None
+        }
+        Err(e) => {
+            warn!("{e:#}");
+            None
+        }
+    };
+    let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        open(app, Site::Apps)
+    }));
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![info, pair, forget, uninstall])
         .setup(move |app| {
             // In the menu bar only: no Dock icon, also when run unpackaged.
@@ -410,6 +429,14 @@ fn main() -> std::process::ExitCode {
             });
             app.manage(state.clone());
             let handle = app.handle().clone();
+            #[cfg(target_os = "linux")]
+            if let Some(only) = only {
+                let handle = handle.clone();
+                only.listen(move || {
+                    tracing::info!("started again: opening ZOOMRIYA");
+                    open(&handle, Site::Apps);
+                });
+            }
             async_runtime::spawn(async move {
                 let paired = state.store.paired().ok().flatten().is_some();
                 if !paired {

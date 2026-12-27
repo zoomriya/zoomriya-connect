@@ -78,8 +78,20 @@ jobs:
           retention-days: 14
 
   deny:
-    name: Licences and advisories
+    name: Licences and advisories (${{ matrix.for }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apart: together, cargo-deny also counts crates no system gets, such
+        # as the Linux part of something only the Mac app uses.
+        include:
+          - for: Linux, Android
+            targets: --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu --target aarch64-linux-android --target x86_64-linux-android
+          - for: macOS, iOS, Windows
+            targets: --target aarch64-apple-darwin --target x86_64-apple-darwin --target aarch64-apple-ios --target x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --all-features ${{ matrix.targets }}

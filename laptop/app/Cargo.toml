@@ -19,11 +19,14 @@ anyhow.workspace = true
 serde.workspace = true
 sys-locale = "0.3"
 tauri = { version = "2.12", features = ["tray-icon", "image-png"] }
-tauri-plugin-single-instance = "2.5"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zoomriya-laptop = { path = ".." }
+
+# On Linux it brings in zbus; there zoomriya_laptop::single does its work.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }

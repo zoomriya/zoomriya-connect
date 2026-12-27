@@ -10,7 +10,7 @@ This page is for the people building Direct+.
 |---|---|
 | `cargo test --workspace` | Unit tests, and connectd's end-to-end tests (`connectd/src/e2e.rs`): pairing a phone and a laptop with no internet, the link, web streams, removed devices cut off |
 | `cargo clippy --workspace --all-targets -- -D warnings` | No warnings |
-| `cargo deny check` | Licences, bans, sources and advisories (`deny.toml`, with the reasons for each exception) |
+| `./deny.sh` | Licences, bans, sources and advisories (`deny.toml`, with the reasons for each exception) |
 | In zoomriya-os | `go test ./...`; `npx vitest run` and `npx svelte-check` for Box Desktop |
 
 ## By hand, on a real network

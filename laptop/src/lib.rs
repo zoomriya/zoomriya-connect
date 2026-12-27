@@ -10,6 +10,8 @@
 
 pub mod log;
 pub mod serve;
+#[cfg(target_os = "linux")]
+pub mod single;
 pub mod store;
 pub mod trust;
 

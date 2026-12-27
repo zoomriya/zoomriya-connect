@@ -33,7 +33,7 @@ your work, and your contribution stays available to everyone under the AGPL.
 | Build | `cargo build` |
 | Tests | `cargo test` |
 | Lints | `cargo clippy --all-targets` |
-| Dependency licences | `cargo deny check` (new dependencies must use a licence `deny.toml` allows) |
+| Dependency licences | `./deny.sh` (new dependencies must use a licence `deny.toml` allows) |
 
 | Rule | |
 |---|---|

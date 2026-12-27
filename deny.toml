@@ -34,12 +34,6 @@ ignore = [
     # with AVX-512. We build with stable (rust-toolchain.toml), so never with
     # nightly. The other copy is 5.1.0, fixed. Remove when spake2 0.5 is out.
     { id = "RUSTSEC-2026-0620", reason = "nightly builds only; we build with stable; awaiting spake2 0.5" },
-    # Unmaintained, with no vulnerability and no newer version to move to,
-    # only through Tauri's tray and window on Linux. Look again at each
-    # Tauri update.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained; only via Tauri's zbus 5" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained; only via Tauri's zbus 5" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained; only via Tauri's zbus 5" },
 ]
 
 [licenses]

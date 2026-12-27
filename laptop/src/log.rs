@@ -50,9 +50,11 @@ impl Log {
 impl Write for Log {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         if self.size > MOST {
-            // Windows renames no open file: copied, then emptied.
+            // Windows renames no open file: copied, then emptied. It also
+            // lets no file opened for appending be emptied, so another
+            // opening does that.
             std::fs::copy(self.dir.join(NAME), self.dir.join(OLDER))?;
-            self.file.set_len(0)?;
+            File::create(self.dir.join(NAME))?;
             self.size = 0;
         }
         let n = self.file.write(b)?;

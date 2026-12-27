@@ -55,7 +55,7 @@ cargo test
 ```
 
 The Rust version is pinned in `rust-toolchain.toml`, and `rustup` picks it up.
-`cargo deny check` checks dependencies against the licence rules in
+`./deny.sh` checks dependencies against the licence rules in
 `deny.toml`.
 
 ## Security
