@@ -38,9 +38,10 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 use tracing::warn;
+use tracing_subscriber::fmt::writer::MakeWriterExt as _;
 use words::Words;
 use zoomriya_laptop::{
-    Client, PairError, ToTheBox,
+    Client, PairError, ToTheBox, Trouble,
     serve::{PORT, Server, Site},
     store::{Store, default_dir},
 };
@@ -120,10 +121,12 @@ impl App {
             None => self.say(self.words.not_paired),
             Some(c) => {
                 let up = c.connection().await.is_ok();
-                self.say(if up {
-                    self.words.connected
-                } else {
-                    self.words.looking
+                self.say(match (up, c.trouble()) {
+                    (true, _) => self.words.connected,
+                    (_, None) => self.words.looking,
+                    (_, Some(Trouble::Network)) => self.words.trouble_network,
+                    (_, Some(Trouble::Box)) => self.words.trouble_box,
+                    (_, Some(Trouble::Path)) => self.words.trouble_path,
                 });
             }
         }
@@ -335,14 +338,23 @@ fn uninstall_here() -> std::process::ExitCode {
 fn main() -> std::process::ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(zoomriya_laptop::LOG));
-    tracing_subscriber::fmt()
+    let to = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_target(false)
-        .init();
+        .with_target(false);
+    let uninstalling = std::env::args().nth(1).as_deref() == Some("--uninstall");
+    // Uninstalling deletes the folder the log is in.
+    match default_dir().map(|d| zoomriya_laptop::log::Log::open(&d)) {
+        Ok(Ok(log)) if !uninstalling => to
+            .with_ansi(false)
+            .with_writer(std::io::stderr.and(log))
+            .init(),
+        _ => to.init(),
+    }
     zoomriya_laptop::use_crypto();
-    if std::env::args().nth(1).as_deref() == Some("--uninstall") {
+    if uninstalling {
         return uninstall_here();
     }
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "ZOOMRIYA Connect");
     let words = words::for_this_laptop();
 
     let app = tauri::Builder::default()

@@ -8,6 +8,9 @@ use serde::Serialize;
 pub struct Words {
     pub connected: &'static str,
     pub looking: &'static str,
+    pub trouble_network: &'static str,
+    pub trouble_box: &'static str,
+    pub trouble_path: &'static str,
     pub not_paired: &'static str,
     pub already_running: &'static str,
     pub open: &'static str,
@@ -39,6 +42,9 @@ pub struct Words {
 const EN: Words = Words {
     connected: "Connected to your box",
     looking: "Looking for your box…",
+    trouble_network: "No internet, or this network blocks ZOOMRIYA",
+    trouble_box: "Your box does not answer. Is it on and online?",
+    trouble_path: "No direct path from this network. Try another one.",
     not_paired: "Not paired with a box yet",
     already_running: "ZOOMRIYA Connect is already open on this laptop",
     open: "Open ZOOMRIYA",
@@ -70,6 +76,9 @@ const EN: Words = Words {
 const FR: Words = Words {
     connected: "Connecté à votre boîtier",
     looking: "Recherche de votre boîtier…",
+    trouble_network: "Pas d'Internet, ou ce réseau bloque ZOOMRIYA",
+    trouble_box: "Votre boîtier ne répond pas. Est-il allumé et en ligne ?",
+    trouble_path: "Aucune liaison directe depuis ce réseau. Essayez-en un autre.",
     not_paired: "Pas encore associé à un boîtier",
     already_running: "ZOOMRIYA Connect est déjà ouvert sur cet ordinateur",
     open: "Ouvrir ZOOMRIYA",

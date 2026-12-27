@@ -38,8 +38,9 @@ pub struct Config {
     /// The empty viewer page guest links open.
     #[serde(default = "guest_page")]
     pub guest_page: String,
-    /// Public Nostr servers that pass on guests' sealed offers and answers.
-    /// The viewer page uses the same ones.
+    /// Public Nostr servers that pass on sealed messages between the box and
+    /// devices or guests' browsers that want to connect. The apps and the
+    /// viewer page use the same ones.
     #[serde(default = "introducers")]
     pub introducers: Vec<String>,
 }
@@ -75,15 +76,7 @@ fn guest_page() -> String {
     "https://zoomriya.com/view/".into()
 }
 fn introducers() -> Vec<String> {
-    [
-        "wss://relay.snort.social",
-        "wss://nos.lol",
-        "wss://relay.primal.net",
-        "wss://nostr.mom",
-        "wss://offchain.pub",
-    ]
-    .map(Into::into)
-    .to_vec()
+    zoomriya_meet::SERVERS.map(String::from).to_vec()
 }
 fn yes() -> bool {
     true

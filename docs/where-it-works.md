@@ -25,7 +25,7 @@ ready-made message.
 | Network | |
 |---|---|
 | Mobile data, home Wi-Fi of friends, hotels | ✅ Direct where possible, else through the relay |
-| Networks that block Tor | ⚠️ With bridges: the laptop app's `bridges.txt`, or the public Snowflake bridges when `snowflake-client` is installed |
+| Networks that block Tor | ✅ Direct, introduced through public servers, unless either network uses a new port for every destination and there is no IPv6. Then ⚠️ with bridges: the laptop app's `bridges.txt`, or the public Snowflake bridges when `snowflake-client` is installed |
 | Networks that block UDP | ⚠️ Through the relay (Tor runs over TCP) |
 | Networks that allow only approved websites | ❌ Nothing gets through; mobile data is the answer |
 

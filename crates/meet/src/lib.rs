@@ -1,11 +1,15 @@
-//! Passing guests' offers and answers through public Nostr servers.
+//! Small sealed messages through public Nostr servers: how two sides that
+//! are not connected yet find each other.
 //!
-//! A guest's browser and the box have to exchange one message each before
-//! they can connect directly. Nostr servers pass small public messages to
-//! whoever asked for their topic. The messages are sealed
-//! ([`zoomriya_keys::guest`]), "ephemeral" (servers pass them on and do not
-//! keep them), and signed with a key made for that one message. Several
-//! servers are used at once, so one may be down or refuse.
+//! | Who | What they leave there |
+//! |---|---|
+//! | A paired device and the box | Their addresses ([`zoomriya_keys::meet`](../zoomriya_keys/meet)) |
+//! | A guest's browser and the box | WebRTC's offer and answer ([`zoomriya_keys::guest`](../zoomriya_keys/guest)) |
+//!
+//! Nostr servers pass small public messages to whoever asked for their
+//! topic. Ours are sealed before they get here, "ephemeral" (servers pass
+//! them on and do not keep them), and signed with a key made for that one
+//! message. Several servers are used at once, so one may be down or refuse.
 
 use std::{sync::Arc, time::Duration};
 
@@ -19,14 +23,35 @@ use tokio_tungstenite::{
     Connector, connect_async_tls_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
-use tracing::{debug, info};
+use tracing::debug;
 
 /// Our kind of message, in Nostr's "ephemeral" range (20000 to 29999).
 pub const KIND: u64 = 23_717;
+/// Public servers that pass our messages on, checked 27 December 2026. The
+/// guests' viewer page uses the same ones.
+pub const SERVERS: [&str; 5] = [
+    "wss://relay.snort.social",
+    "wss://nos.lol",
+    "wss://relay.primal.net",
+    "wss://nostr.mom",
+    "wss://offchain.pub",
+];
 /// The largest message read: an offer is about 3 KB.
 const LARGEST: usize = 32 * 1024;
 const CONNECT: Duration = Duration::from_secs(15);
 const PING: Duration = Duration::from_secs(30);
+
+/// TLS for the servers, trusting the usual certificate authorities.
+pub fn tls() -> Result<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    Ok(Arc::new(
+        rustls::ClientConfig::builder_with_provider(iroh_relay::tls::default_provider())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ))
+}
 
 /// A signed message with `content` for `topic`.
 pub fn message(topic: &str, content: &str, now: u64) -> Result<Value> {
@@ -57,6 +82,11 @@ pub fn message(topic: &str, content: &str, now: u64) -> Result<Value> {
     }))
 }
 
+/// `message`, as the servers take it.
+pub fn event(topic: &str, content: &str, now: u64) -> Result<String> {
+    Ok(json!(["EVENT", message(topic, content, now)?]).to_string())
+}
+
 /// Stays connected to `server`: asks for `topics`, passes on what arrives,
 /// and sends what comes from `out`. Counts itself in `up` while connected.
 pub async fn keep(
@@ -71,7 +101,7 @@ pub async fn keep(
     loop {
         let began = std::time::Instant::now();
         if let Err(e) = once(&server, tls.clone(), &mut topics, &got, &out, &up).await {
-            debug!(%server, "guests' introductions: {e:#}");
+            debug!(%server, "public server: {e:#}");
         }
         if began.elapsed() > Duration::from_secs(60) {
             wait = 2;
@@ -116,14 +146,14 @@ async fn once(
     .context("no answer")??;
     let mut out = out.subscribe();
     let _up = Up::new(up);
-    info!(%server, "guests can be introduced");
+    debug!(%server, "connected to a public server");
     let mut ask = true;
     let mut ping = tokio::time::interval(PING);
     let mut heard = std::time::Instant::now();
     loop {
         if ask {
             let filter = json!({"kinds": [KIND], "#t": *topics.borrow_and_update()});
-            ws.send(Message::text(json!(["REQ", "guests", filter]).to_string()))
+            ws.send(Message::text(json!(["REQ", "ours", filter]).to_string()))
                 .await?;
             ask = false;
         }

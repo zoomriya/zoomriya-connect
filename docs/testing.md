@@ -132,6 +132,21 @@ are not signed, so macOS and Windows warn when they are opened.
 | The laptop set to French | The menu and the window are in French | The same |
 | After sleep, and on another network | Connects again by itself | The same |
 
+## Connecting without Tor
+
+27 December 2026, the laptop's client and connectd behind separate simulated
+routers, no port open and **no Tor on either side**, introduced through a
+pretend public server:
+
+| Routers | Result |
+|---|---|
+| Ordinary; the box's changes the port; both change it | ✅ Direct in 1.6 to 2.2 s |
+| The laptop's changes the port | ✅ Direct in 3.2 and 8.2 s |
+| A new port for every destination on both sides, with IPv6 | ✅ Direct in 1.6 and 2.6 s |
+| A new port for every destination on either side, IPv4 only | ❌ As expected: only the relay through Tor works |
+| Ordinary, with the public servers turned off | ❌ As expected: nothing introduces them |
+| The laptop not on the box's list; remote access off | ❌ As expected: refused |
+
 ## Guests' browsers
 
 27 December 2026, on one computer:
@@ -152,6 +167,7 @@ are not signed, so macOS and Windows warn when they are opened.
 | Bridges | A network that blocks Tor |
 | The family's own name end to end | A real domain, its DNS server's TSIG key, Let's Encrypt |
 | The guest port from outside | A router that opens it |
+| A laptop away from home on a network that blocks Tor | The new app on the laptop, the new connectd on the box |
 | A guest's browser between two real networks | A phone on mobile data |
 
 ## Finding the public IPv4 address

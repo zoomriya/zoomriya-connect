@@ -16,7 +16,7 @@ device and the box is encrypted. Its design is called Direct+.
 | Step | What happens |
 |---|---|
 | Pairing, at home | Scan the QR code on the box with the ZOOMRIYA phone app, or type the short code into ZOOMRIYA Connect on the laptop. The box adds the device to its own list. No internet needed |
-| Connecting | The app connects to the box with iroh (QUIC), over the home network, IPv6, or a port the router opened, finding it through its sealed record in the BitTorrent DHT. When no direct path works, it reaches the box's own relay through Tor, and iroh moves to a direct path once punching works. For punching, both sides learn their public IPv4 address from DHT nodes |
+| Connecting | The app connects to the box with iroh (QUIC), over the home network, IPv6, or a port the router opened, finding it through its sealed record in the BitTorrent DHT. At the same time, both sides tell each other their addresses in sealed messages on public Nostr servers, and punch a direct path. When no direct path works, it reaches the box's own relay through Tor, and iroh moves to a direct path once punching works. For punching, both sides learn their public IPv4 address from DHT nodes |
 | Guests | Guests open a link in any browser. Their browser connects directly to the box over WebRTC, introduced through sealed messages on public Nostr servers, and sees the shared albums only. With the family's own domain and an open port, links go to `share.home.<domain>:8443` instead |
 | Who gets in | The box's own list of paired devices, checked on every path and every stream. Removing a device cuts it off at once |
 | Laptops | ZOOMRIYA Connect connects; the browser shows the box at `http://zoomriya.localhost:7480` |

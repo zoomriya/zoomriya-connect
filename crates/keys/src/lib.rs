@@ -13,6 +13,7 @@ pub use iroh_base::{PublicKey, SecretKey, Signature};
 
 mod device;
 pub mod guest;
+pub mod meet;
 pub mod pake;
 pub mod record;
 

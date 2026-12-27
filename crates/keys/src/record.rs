@@ -89,6 +89,19 @@ impl RecordSecret {
         self.derive(&info)
     }
 
+    /// Where the box looks on `day` for devices that want to connect
+    /// ([`crate::meet`]).
+    pub fn meet_topic(&self, day: u64) -> String {
+        let mut info = b"zoomriya meet topic v1\0".to_vec();
+        info.extend_from_slice(&day.to_be_bytes());
+        data_encoding::HEXLOWER.encode(&self.derive(&info))
+    }
+
+    /// Seals what is said there.
+    pub(crate) fn meet_key(&self) -> [u8; 32] {
+        self.derive(b"zoomriya meet seal v1")
+    }
+
     fn cipher(&self) -> ChaCha20Poly1305 {
         ChaCha20Poly1305::new(&self.derive(b"zoomriya box record seal v1").into())
     }

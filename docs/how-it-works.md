@@ -59,6 +59,18 @@ There are no passes, tokens or clocks to trust: the box's list decides.
 | Phone | Inside the ZOOMRIYA app |
 | Laptop | In the laptop's own browser: the apps at `http://zoomriya.localhost:7480`, Box Desktop at `http://zoomriyabox.localhost:7480`. The laptop app carries each request to the box, encrypted |
 
+Away from home, the app tries three ways at once, and the first to connect
+wins:
+
+| Way | Needs |
+|---|---|
+| The box's addresses, remembered or from its sealed record in the DHT | A way in that is already open: an opened port, or IPv6 |
+| An introduction: both sides tell each other their addresses in sealed messages on public Nostr servers, and send to each other at once | A network that lets web traffic and UDP through |
+| The box's relay through Tor | A network that lets Tor through |
+
+When the box is not reached, the app's menu says which side the trouble is on,
+and its log (`connect.log` in the app's folder, on the laptop only) says more.
+
 When the connection runs through the relay, the apps send less: Photos shows
 thumbnails first, videos and big uploads wait for a direct path, and Chat
 shows messages at once and sends them in the background. Nothing on screen

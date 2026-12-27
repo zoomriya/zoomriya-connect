@@ -25,7 +25,8 @@ ZOOMRIYA server to trust, break into, or switch off.
 | A web page on the laptop rebinds DNS | Only `zoomriya.localhost:7480` and `zoomriyabox.localhost:7480` are answered |
 | Guests see family data | Their port (TCP 8443) serves the album viewer and its guest API only; the box checks this from outside through Tor |
 | A guest's browser asks for more than the album | Requests pass only to the gateway's guests-only site, and only to Photos' guest API; the link's code and its end date are checked there |
-| The Nostr servers watch or change messages | They see sealed messages from throwaway keys, under topics that change daily, and the addresses of the box and the guest. A changed message does not open; the connection's certificate is inside the sealed messages |
+| The Nostr servers watch or change messages | They see sealed messages from throwaway keys, under topics that change daily, and the addresses of the box and of the device or guest. A changed message does not open. A device's connection is checked against the keys from pairing, a guest's against the certificate inside the sealed messages |
+| A removed device, or a stranger, asks the box to connect | The offer is signed with the device's link key and the box checks its list: no answer. At most 40 offers a minute are answered |
 | The website with the viewer page is changed by an attacker | It could read the links opened on it from then on, and so those albums. It holds nothing itself, and paired devices never use it |
 | Someone gets a certificate for the family's own name | A CAA record limited to the box's account (Box Desktop shows it); the box reads the certificate logs daily and warns of certificates it did not ask for |
 

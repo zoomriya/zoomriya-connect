@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/keys",
     "crates/link",
+    "crates/meet",
     "crates/punch",
     "crates/proto",
     "crates/tor",
@@ -13,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/zoomriya/zoomriya-connect"
@@ -28,6 +29,7 @@ iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-
 
 zoomriya-keys = { path = "crates/keys" }
 zoomriya-proto = { path = "crates/proto" }
+zoomriya-meet = { path = "crates/meet" }
 zoomriya-link = { path = "crates/link" }
 zoomriya-punch = { path = "crates/punch" }
 zoomriya-tor = { path = "crates/tor" }

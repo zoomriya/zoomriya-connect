@@ -17,6 +17,7 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `laptop/` | Laptops | The laptop app's core and command line: the browser server on `*.localhost:7480` |
 | `laptop/app` | Laptops | The tray app (Tauri) |
 | `crates/punch` | The box and the apps | The public IPv4 address and port, as DHT nodes see it, given to iroh for punching: asked from another port first, and on Linux from iroh's own if the router changes port numbers |
+| `crates/meet` | The box and the apps | Small sealed messages through public Nostr servers, for devices and guests' browsers that want to connect |
 | `crates/ffi` | — | The phone app's bindings (later) |
 
 ## connectd, module by module
@@ -31,7 +32,8 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `away.rs` | Remote access away from home, on or off |
 | `names.rs`, `dns_update.rs` | The family's own name: RFC 2136 updates with a TSIG key, Let's Encrypt through the DNS check, the certificate logs |
 | `guests.rs` | The guests' port (TCP 8443) on the router, checked from outside through Tor; `guests.json` for Photos |
-| `web_guests.rs`, `nostr.rs` | Guests' browsers: sealed offers and answers over public Nostr servers, while a guest link is on (`crates/keys/src/guest.rs` seals them) |
+| `meet.rs` | The box on the public Nostr servers: answers paired devices that want to connect, and sends towards them so the router lets them in (`crates/keys/src/meet.rs` seals the messages) |
+| `web_guests.rs` | Guests' browsers: sealed offers and answers over the same servers, while a guest link is on (`crates/keys/src/guest.rs` seals them) |
 | `webrtc.rs` | Their connections: one UDP socket, str0m, and requests passed on to the gateway's guests-only site |
 | `api.rs` | Box Desktop's API on a Unix socket (group `zoomriya-connect-api`) |
 
@@ -83,5 +85,6 @@ device and changing the own name ask for the password again
 | The box | Its devices and their keys | Anything about other homes |
 | A paired device | The box's key, addresses, record secret, onion address | Other devices' keys |
 | The DHT | Sealed records under keys that change daily; questions from the public address, with a new random ID each time | Which box, which family, the addresses |
+| The Nostr servers | Sealed messages under topics that change daily, and the addresses they come from: the box's while remote access is on, a device's while it connects | Which family, which device, what is said |
 | Tor relays | That someone reaches an onion service | Who, and what is said (iroh's encryption inside Tor's) |
 | ZOOMRIYA | Nothing | Everything: there is no ZOOMRIYA server |

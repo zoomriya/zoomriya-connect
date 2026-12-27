@@ -8,6 +8,7 @@
 //! | [`serve`] | The box at `zoomriya.localhost:7480` in the browser |
 //! | [`trust`] | The box's certificate authority, trusted by the laptop's browsers |
 
+pub mod log;
 pub mod serve;
 pub mod store;
 pub mod trust;
@@ -16,7 +17,11 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use tracing::info;
-pub use zoomriya_link::{client::Client, pair::PairError, use_crypto};
+pub use zoomriya_link::{
+    client::{Client, Trouble},
+    pair::PairError,
+    use_crypto,
+};
 use zoomriya_link::{find, pair};
 pub use zoomriya_tor::LOG;
 

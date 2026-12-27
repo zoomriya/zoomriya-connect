@@ -54,6 +54,8 @@ pub struct Ctx {
     pub names: Arc<Names>,
     /// The guests' door and onion service.
     pub guests: Guests,
+    /// The public servers through which devices and guests find the box.
+    pub meet: crate::meet::Hub,
 }
 
 impl std::fmt::Debug for Ctx {
@@ -80,6 +82,7 @@ impl Ctx {
             away: Away::open(&cfg.away_file())?,
             names: Arc::new(Names::open(&cfg.names_file())?),
             guests: Guests::default(),
+            meet: crate::meet::Hub::default(),
             cfg,
         })
     }
@@ -133,35 +136,34 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
         link.router.endpoint().clone(),
         ctx.record.clone(),
     ));
-    // Devices learn the address through the relay, and both sides punch.
-    let mut punching = relay.is_some().then(|| {
-        tokio::spawn(zoomriya_punch::keep(
-            link.router.endpoint().clone(),
-            ctx.punch.subscribe(),
-            |needed| *needed,
-            ctx.seen.clone(),
-        ))
-    });
+    // Devices learn the address through the relay or the public servers, and
+    // both sides punch.
+    let mut punching = tokio::spawn(zoomriya_punch::keep(
+        link.router.endpoint().clone(),
+        ctx.punch.subscribe(),
+        |needed| *needed,
+        ctx.seen.clone(),
+    ));
+    let meeting = tokio::spawn(crate::meet::keep(ctx.clone()));
+    let answering = tokio::spawn(crate::meet::devices(
+        ctx.clone(),
+        link.router.endpoint().clone(),
+    ));
     let naming = tokio::spawn(crate::names::keep(ctx.clone()));
     let guests = tokio::spawn(crate::guests::keep(ctx.clone(), tor.clone()));
     let web_guests = tokio::spawn(crate::web_guests::keep(ctx.clone()));
     let mdns = announce(&ctx)
         .map_err(|e| warn!("announcing on the home network: {e:#}"))
         .ok();
-    let lost = async {
-        match &mut punching {
-            Some(p) => matches!(p.await, Ok(Err(zoomriya_punch::SocketLost))),
-            None => false,
-        }
-    };
+    let lost = async { matches!((&mut punching).await, Ok(Err(zoomriya_punch::SocketLost))) };
     let lost = tokio::select! {
         () = stop => false,
         true = lost => true,
     };
     publishing.abort();
-    if let Some(p) = punching {
-        p.abort();
-    }
+    punching.abort();
+    meeting.abort();
+    answering.abort();
     naming.abort();
     guests.abort();
     web_guests.abort();

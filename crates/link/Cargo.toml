@@ -24,6 +24,7 @@ url = "2"
 tokio.workspace = true
 tracing.workspace = true
 zoomriya-keys.workspace = true
+zoomriya-meet.workspace = true
 zoomriya-proto.workspace = true
 zoomriya-punch.workspace = true
 

@@ -3,12 +3,13 @@
 //! Tor. One connection, reopened when it drops; one stream per web request
 //! ([`Client::web`]).
 //!
-//! Two tries race; the first to connect wins:
+//! Three tries race; the first to connect wins:
 //!
 //! | Try | Addresses |
 //! |---|---|
 //! | Remembered | From pairing, the box's welcome, earlier lookups; and the box's relay through Tor, if it has one |
 //! | Looked up | The home network (mDNS) and the box's record in the DHT |
+//! | Introduced | Both sides tell each other their addresses in sealed messages on public servers ([`zoomriya_keys::meet`]), and punch. No Tor needed |
 //!
 //! Through the relay, iroh punches a direct path and moves to it without
 //! dropping the connection. For that, the public IPv4 address of this network
@@ -29,8 +30,14 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing::{debug, info, warn};
 
 use crate::{Relay, connect_through, dht::Dht, find};
-use zoomriya_keys::{PublicKey, record::RecordSecret};
+use zoomriya_keys::{
+    PublicKey,
+    meet::{Answer, Offer, new_topic},
+    record::{MAX_ADDRS as MOST_TOLD, RecordSecret, day},
+};
+use zoomriya_proto::addrs::is_public;
 use zoomriya_proto::link::{FromBox, LINK_ALPN, MAX_LINE, STREAM_CONTROL, STREAM_WEB, ToBox};
+use zoomriya_punch::Seen;
 
 /// The link's protocol version.
 const VERSION: u32 = 1;
@@ -45,6 +52,15 @@ const LOOK: Duration = Duration::from_secs(3);
 /// How long a try through Tor may take: joining the Tor network, then
 /// reaching the onion service.
 const THROUGH_TOR: Duration = Duration::from_secs(90);
+
+/// Before anybody else is asked: at home the box answers well within this.
+const AT_HOME: Duration = Duration::from_millis(1500);
+/// How long the first offer waits for this network's public IPv4 address.
+const OWN_ADDRESS: Duration = Duration::from_secs(6);
+/// How often the offer is repeated until the connection is up.
+const OFFER_AGAIN: Duration = Duration::from_secs(4);
+/// How long to go on offering.
+const INTRODUCED: Duration = Duration::from_secs(60);
 
 /// Called with the box's addresses whenever they change, so the app can
 /// save them.
@@ -72,6 +88,20 @@ impl Path {
     }
 }
 
+/// Why the box is not reached, as far as this device can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// Nothing outside answers: no internet, or the network lets nothing of
+    /// ours through.
+    Network,
+    /// The internet works, but the box does not answer: it is off, has no
+    /// internet, or remote access is off.
+    Box,
+    /// The box answered, but the two networks let no direct connection
+    /// through.
+    Path,
+}
+
 /// After a failed try, the wait before the next, doubling up to the last.
 const RETRY: [Duration; 4] = [
     Duration::from_secs(1),
@@ -95,6 +125,10 @@ pub struct Client {
     path: tokio::sync::watch::Sender<Path>,
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     punching: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// This network's public IPv4 address.
+    seen: tokio::sync::watch::Sender<Option<Seen>>,
+    servers: Vec<String>,
+    trouble: tokio::sync::watch::Sender<Option<Trouble>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -142,7 +176,23 @@ impl Client {
             path: tokio::sync::watch::Sender::new(Path::Down),
             keeper: Mutex::new(None),
             punching: Mutex::new(None),
+            seen: tokio::sync::watch::Sender::new(None),
+            servers: zoomriya_meet::SERVERS.map(String::from).to_vec(),
+            trouble: tokio::sync::watch::Sender::new(None),
         }
+    }
+
+    /// Other public servers than [`zoomriya_meet::SERVERS`]; none turns the
+    /// third try off.
+    #[must_use]
+    pub fn with_servers(mut self, servers: Vec<String>) -> Self {
+        self.servers = servers;
+        self
+    }
+
+    /// Why the box is not reached; `None` while connected or not known yet.
+    pub fn trouble(&self) -> Option<Trouble> {
+        *self.trouble.borrow()
     }
 
     /// How the connection runs now.
@@ -164,11 +214,11 @@ impl Client {
                         failed = 0;
                         drop(c);
                         conn.closed().await;
-                        debug!("connection to the box dropped");
+                        info!("connection to the box dropped");
                     }
                     Err(e) => {
                         drop(c);
-                        debug!("box not reached: {e:#}");
+                        info!("box not reached: {e:#}");
                         tokio::time::sleep(RETRY[failed]).await;
                         failed = (failed + 1).min(RETRY.len() - 1);
                     }
@@ -180,16 +230,16 @@ impl Client {
         {
             old.abort();
         }
-        // Both sides learn each other's addresses through the relay, so
-        // without one there is nobody to tell.
-        if self.relay.is_none() {
+        // Both sides learn each other's addresses through the relay or the
+        // public servers; without either there is nobody to tell.
+        if self.relay.is_none() && (self.record.is_none() || self.servers.is_empty()) {
             return;
         }
         let finding = zoomriya_punch::keep(
             self.ep.clone(),
             self.path.subscribe(),
             |path| *path != Path::Direct,
-            tokio::sync::watch::Sender::new(None),
+            self.seen.clone(),
         );
         let task = tokio::spawn(async move {
             if finding.await.is_err() {
@@ -211,7 +261,10 @@ impl Client {
             let mut paths = conn.paths_stream();
             while let Some(list) = paths.next().await {
                 let direct = list.iter().any(|p| p.is_selected() && p.is_ip());
-                path.send_replace(if direct { Path::Direct } else { Path::Relay });
+                let now = if direct { Path::Direct } else { Path::Relay };
+                if path.send_replace(now) != now {
+                    info!(path = now.as_str(), "the connection's path");
+                }
             }
             path.send_replace(Path::Down);
         });
@@ -316,10 +369,140 @@ impl Client {
                     .context("the box could not be reached")??,
             )
         };
-        let (conn, _) =
-            futures::future::select_ok([Box::pin(remembered) as Dialling<'_>, Box::pin(looked_up)])
-                .await?;
+        let (conn, _) = futures::future::select_ok([
+            Box::pin(remembered) as Dialling<'_>,
+            Box::pin(looked_up),
+            Box::pin(self.introduced()),
+        ])
+        .await?;
         Ok(conn)
+    }
+
+    /// Tells the box where this device is through the public servers, and
+    /// connects once it answers: by then it is punching from its side.
+    async fn introduced(&self) -> Result<Connection> {
+        let secret = self.record.as_ref().context("paired without a record")?;
+        anyhow::ensure!(!self.servers.is_empty(), "no public servers");
+        tokio::time::sleep(AT_HOME).await;
+
+        let answer_at = new_topic()?;
+        let (out, _) = tokio::sync::broadcast::channel(8);
+        let (got_tx, mut got) = tokio::sync::mpsc::channel(16);
+        let topics = tokio::sync::watch::Sender::new(vec![answer_at.clone()]);
+        let up = tokio::sync::watch::Sender::new(0usize);
+        let tls = zoomriya_meet::tls()?;
+        // Dropping these leaves the servers.
+        let mut on = tokio::task::JoinSet::new();
+        for server in &self.servers {
+            on.spawn(zoomriya_meet::keep(
+                server.clone(),
+                tls.clone(),
+                topics.subscribe(),
+                got_tx.clone(),
+                out.clone(),
+                up.clone(),
+            ));
+        }
+
+        let mut seen = self.seen.subscribe();
+        let known = seen.wait_for(Option::is_some);
+        let _ = tokio::time::timeout(OWN_ADDRESS, async { drop(known.await) }).await;
+        let mut up = up.subscribe();
+        let mut again = tokio::time::interval(OFFER_AGAIN);
+        let end = tokio::time::sleep(INTRODUCED);
+        tokio::pin!(end);
+        let mut trying: Option<Dialling<'_>> = None;
+        let mut heard = false;
+        loop {
+            tokio::select! {
+                () = &mut end => {
+                    let on = *up.borrow();
+                    let (trouble, why) = match (on, heard) {
+                        (_, true) => (Trouble::Path, "the box answered, but no direct path was found"),
+                        (0, _) => (Trouble::Network, "no public server could be reached"),
+                        (_, false) => (Trouble::Box, "the box did not answer on the public servers"),
+                    };
+                    self.trouble.send_replace(Some(trouble));
+                    info!("not introduced: {why}");
+                    anyhow::bail!(why);
+                }
+                _ = again.tick() => self.offer(secret, &answer_at, &out)?,
+                // A server that came up later, or a new address, has not
+                // heard the offer.
+                r = up.changed() => { r?; self.offer(secret, &answer_at, &out)?; }
+                r = seen.changed() => { r?; self.offer(secret, &answer_at, &out)?; }
+                Some(m) = got.recv(), if trying.is_none() => {
+                    let Ok(answer) = Answer::open(&m, secret, &answer_at) else { continue };
+                    debug!(addrs = ?answer.addrs, "the box answered on a public server");
+                    if answer.addrs.is_empty() {
+                        continue;
+                    }
+                    heard = true;
+                    self.note_addrs(&answer.addrs);
+                    let to = EndpointAddr::from_parts(
+                        self.box_key,
+                        answer.addrs.into_iter().map(TransportAddr::Ip),
+                    );
+                    trying = Some(Box::pin(async move {
+                        Ok(tokio::time::timeout(CONNECT, self.ep.connect(to, LINK_ALPN))
+                            .await
+                            .context("no direct path")??)
+                    }));
+                }
+                r = async {
+                    match trying.as_mut() {
+                        Some(t) => t.await,
+                        None => std::future::pending().await,
+                    }
+                } => match r {
+                    Ok(c) => {
+                        info!("introduced to the box through a public server");
+                        return Ok(c);
+                    }
+                    Err(e) => {
+                        debug!("introduced, but {e:#}");
+                        trying = None;
+                    }
+                },
+            }
+        }
+    }
+
+    /// Leaves an offer with every address the box could send to.
+    fn offer(
+        &self,
+        secret: &RecordSecret,
+        answer_at: &str,
+        out: &tokio::sync::broadcast::Sender<String>,
+    ) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let addrs = self
+            .ep
+            .addr()
+            .addrs
+            .into_iter()
+            .filter_map(|a| match a {
+                TransportAddr::Ip(a) if is_public(a.ip()) => Some(a),
+                _ => None,
+            })
+            .take(MOST_TOLD)
+            .collect();
+        let sealed = Offer {
+            time: now,
+            device: self.ep.id(),
+            addrs,
+            answer: answer_at.to_owned(),
+        }
+        .seal(secret, self.ep.secret_key(), &self.box_key)?;
+        // Nobody connected yet: said again when a server is.
+        let _ = out.send(zoomriya_meet::event(
+            &secret.meet_topic(day(now)),
+            &sealed,
+            now,
+        )?);
+        Ok(())
     }
 
     /// The connection, reopened if it dropped.
@@ -331,6 +514,7 @@ impl Client {
             return Ok(c.clone());
         }
         let conn = self.dial().await?;
+        self.trouble.send_replace(None);
         info!(box_key = %self.box_key.fmt_short(), "connected to the box");
         self.control(&conn).await?;
         self.watch_path(conn.clone());
