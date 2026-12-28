@@ -18,7 +18,7 @@ use zoomriya_laptop::{
     store::{Store, default_dir},
 };
 
-const USAGE: &str = "usage: zoomriya-laptop (pair CODE | run [--no-open] | status | check-away | check-tor | trust | untrust | forget)";
+const USAGE: &str = "usage: zoomriya-laptop (pair CODE | run [--no-open] | status | check-away | check-tor | untrust | forget)";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -42,7 +42,6 @@ async fn main() -> ExitCode {
         ["status"] => status(),
         ["check-away"] => check_away().await,
         ["check-tor"] => check_tor().await,
-        ["trust"] => trust().await,
         ["untrust"] => store().map(|s| zoomriya_laptop::trust::remove(&s)),
         ["forget"] => forget().await,
         _ => {
@@ -150,18 +149,6 @@ async fn check_tor() -> Result<()> {
         ),
         None => println!("Still through Tor after 30 s: no direct path found."),
     }
-    Ok(())
-}
-
-/// Trusts the paired box's certificate authority, as the app does after pairing.
-async fn trust() -> Result<()> {
-    let store = store()?;
-    let client = zoomriya_laptop::client(&store).await?;
-    let r =
-        zoomriya_laptop::trust::trust_box(&store, &zoomriya_laptop::ToTheBox(client.clone())).await;
-    client.close().await;
-    r?;
-    println!("This laptop trusts the box's certificate authority.");
     Ok(())
 }
 

@@ -10,8 +10,8 @@
 //! | `browser.secret` | The session cookie's value |
 //! | `tor/`, `tor-cache/` | Tor's state and what it downloads, when the box has an onion address |
 //! | `bridges.txt` | Optional: bridge lines into Tor, for networks that block it |
-//! | `authority.pem` | The box's certificate authority, while this laptop trusts it ([`crate::trust`]) |
-//! | `authority.asked` | The authority last offered, so the person is asked once |
+//! | `authority.pem` | The box's certificate authority, if an earlier version made this laptop trust it ([`crate::trust`]) |
+//! | `authority.asked` | Left by an earlier version |
 
 use std::{
     net::SocketAddr,

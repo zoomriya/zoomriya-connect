@@ -8,31 +8,40 @@
 //! | Connected to your box / Looking for your box… | How it is now |
 //! | Open ZOOMRIYA | The apps, in the default browser |
 //! | Open Box Desktop | Box Desktop, in the default browser |
-//! | Pair with a box… | A window: the short code, or forgetting the box |
-//! | Uninstall ZOOMRIYA Connect… | A window: the box forgets this laptop, then the app and all it keeps are removed |
+//! | Pair with a box | While not paired. A window: the short code |
+//! | Unpair from this box | While paired. The system asks for the password first ([`confirm`]) |
 //! | Quit ZOOMRIYA Connect | |
+//!
+//! A desktop that shows no tray icons (GNOME, as it comes) gets the same menu
+//! as a normal window, with the app's icon in the dock. As with any other app,
+//! closing it quits, and the system's software app uninstalls it
+//! (`linux/com.zoomriya.laptop.metainfo.xml` lists it there).
 //!
 //! Starting the app, from its shortcut or the menu, opens ZOOMRIYA in the
 //! browser once it is paired; starting it again while it runs, or clicking
 //! it in the Dock or Launchpad, does the same from the copy already running
 //! (the browser may have been closed). Quit ends it.
 //!
-//! Once paired, the laptop also trusts the box's certificate authority, so the
-//! box's own addresses open without a warning ([`zoomriya_laptop::trust`]);
-//! forgetting the box and uninstalling remove it again.
-//!
-//! `zoomriya --uninstall` does the same without the app itself: the
-//! uninstallers run it (Windows `windows/hooks.nsh`, Linux `linux/prerm.sh`).
+//! It is uninstalled as any other app is, by the store or the system.
+//! `zoomriya --uninstall` has the box forget this laptop and deletes what the
+//! app keeps: the uninstallers run it (Windows `windows/hooks.nsh`, Linux `linux/prerm.sh`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod confirm;
 mod words;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use serde::Serialize;
 use tauri::{
-    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, Wry,
+    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
     async_runtime::{self, JoinHandle},
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
@@ -53,17 +62,62 @@ struct Running {
     task: JoinHandle<()>,
 }
 
+/// How unpairing went.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+enum Unpaired {
+    Cancelled,
+    Told,
+    /// Forgotten here only: the box could not be reached.
+    NotTold,
+}
+
 /// What the app keeps.
 struct App {
     store: Store,
     words: &'static Words,
     running: tokio::sync::Mutex<Option<Running>>,
     status: MenuItem<Wry>,
+    /// Pair with a box, or Unpair from this box.
+    pairing: MenuItem<Wry>,
+    /// What `status` says, for the window, and whether the box answers.
+    said: Mutex<(String, bool)>,
+    /// While unpairing, that is what `status` says.
+    unpairing: AtomicBool,
 }
 
 impl App {
     fn say(&self, text: &str) {
         let _ = self.status.set_text(text);
+        if let Ok(mut said) = self.said.lock() {
+            *said = (text.to_owned(), text == self.words.connected);
+        }
+    }
+
+    fn paired(&self) -> bool {
+        self.store.paired().ok().flatten().is_some()
+    }
+
+    /// Asks for the password, then forgets the box, and has the box forget
+    /// this laptop.
+    async fn unpair(&self) -> anyhow::Result<Unpaired> {
+        let why = self.words.unpair;
+        if !async_runtime::spawn_blocking(move || confirm::confirm(why)).await?? {
+            return Ok(Unpaired::Cancelled);
+        }
+        self.unpairing.store(true, Ordering::Relaxed);
+        self.say(self.words.unpairing);
+        let client = self.running.lock().await.as_ref().map(|r| r.client.clone());
+        let told = zoomriya_laptop::unpair(&self.store, client).await;
+        self.unpairing.store(false, Ordering::Relaxed);
+        let told = told?;
+        self.say(self.words.not_paired);
+        let _ = self.pairing.set_text(self.words.pair);
+        self.stop().await;
+        Ok(if told {
+            Unpaired::Told
+        } else {
+            Unpaired::NotTold
+        })
     }
 
     /// Starts serving the paired box to the browser.
@@ -89,17 +143,6 @@ impl App {
         Ok(())
     }
 
-    /// Trusts the box's certificate authority on this laptop, so the box's
-    /// own addresses open without a warning too. Asks once per authority.
-    async fn trust(&self) {
-        let client = self.running.lock().await.as_ref().map(|r| r.client.clone());
-        if let Some(c) = client
-            && let Err(e) = zoomriya_laptop::trust::trust_box(&self.store, &ToTheBox(c)).await
-        {
-            warn!("trusting the box: {e:#}");
-        }
-    }
-
     async fn stop(&self) {
         if let Some(r) = self.running.lock().await.take() {
             r.task.abort();
@@ -116,11 +159,19 @@ impl App {
 
     /// Reaches the box now, and says how it went.
     async fn check(&self) {
+        let _ = self.pairing.set_text(if self.paired() {
+            self.words.unpair
+        } else {
+            self.words.pair
+        });
         let client = self.running.lock().await.as_ref().map(|r| r.client.clone());
         match client {
             None => self.say(self.words.not_paired),
             Some(c) => {
                 let up = c.connection().await.is_ok();
+                if self.unpairing.load(Ordering::Relaxed) {
+                    return;
+                }
                 self.say(match (up, c.trouble()) {
                     (true, _) => self.words.connected,
                     (_, None) => self.words.looking,
@@ -138,12 +189,24 @@ fn show_pair_window(app: &AppHandle) {
     show_window(app, "pair", title);
 }
 
-fn show_uninstall_window(app: &AppHandle) {
-    let title = app.state::<Arc<App>>().words.uninstall_title;
-    show_window(app, "uninstall", title);
+/// The tray's Pair with a box, or Unpair from this box.
+fn pair_or_unpair(app: &AppHandle) {
+    let a = app.state::<Arc<App>>().inner().clone();
+    if !a.paired() {
+        return show_pair_window(app);
+    }
+    let handle = app.clone();
+    async_runtime::spawn(async move {
+        match a.unpair().await {
+            // Says where to remove this laptop on the box.
+            Ok(Unpaired::NotTold) => show_window(&handle, "untold", a.words.title),
+            Ok(_) => {}
+            Err(e) => warn!("unpairing: {e:#}"),
+        }
+    });
 }
 
-/// One of the two windows: `pair` or `uninstall`, the page's part to show.
+/// One of the windows: `main`, `pair` or `untold`, the page's part to show.
 fn show_window(app: &AppHandle, label: &str, title: &str) {
     if let Some(w) = app.get_webview_window(label) {
         let _ = w.show();
@@ -153,13 +216,57 @@ fn show_window(app: &AppHandle, label: &str, title: &str) {
     let page = WebviewUrl::App(format!("index.html#{label}").into());
     if let Err(e) = WebviewWindowBuilder::new(app, label, page)
         .title(title)
-        .inner_size(440.0, 340.0)
+        .inner_size(440.0, if label == "main" { 300.0 } else { 340.0 })
         .resizable(false)
         .center()
         .build()
     {
         warn!("pairing window: {e}");
     }
+}
+
+/// Whether this desktop shows tray icons. macOS and Windows always do.
+#[cfg(target_os = "linux")]
+fn has_tray() -> bool {
+    use gio::prelude::*;
+    let ask = || -> Result<bool, gio::glib::Error> {
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+        let answer = bus.call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            Some(&("org.kde.StatusNotifierWatcher",).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        )?;
+        Ok(answer.child_value(0).get().unwrap_or(false))
+    };
+    ask().unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_tray() -> bool {
+    true
+}
+
+/// What the tray's menu and the window's buttons do.
+fn act(app: &AppHandle, what: &str) {
+    match what {
+        "open" => open(app, Site::Apps),
+        "desktop" => open(app, Site::Desktop),
+        "pair" => pair_or_unpair(app),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+/// A button of the window.
+#[tauri::command]
+async fn press(app: AppHandle, what: String) {
+    act(&app, &what);
 }
 
 fn open(app: &AppHandle, site: Site) {
@@ -180,14 +287,19 @@ fn open(app: &AppHandle, site: Site) {
 #[derive(Serialize)]
 struct Info {
     paired: bool,
+    status: String,
+    connected: bool,
     words: &'static Words,
 }
 
 /// What the pairing window shows.
 #[tauri::command]
 async fn info(app: State<'_, Arc<App>>) -> Result<Info, String> {
+    let (status, connected) = app.said.lock().map(|s| s.clone()).unwrap_or_default();
     Ok(Info {
-        paired: app.store.paired().ok().flatten().is_some(),
+        paired: app.paired(),
+        status,
+        connected,
         words: app.words,
     })
 }
@@ -212,101 +324,16 @@ async fn pair(app: State<'_, Arc<App>>, code: String) -> Result<(), String> {
     if let Some(url) = app.launch(Site::Apps).await {
         let _ = zoomriya_laptop::open_in_browser(&url);
     }
-    app.trust().await;
     Ok(())
 }
 
-/// Forgets the box, and has the box forget this laptop. Returns whether
-/// the box could be told.
+/// The window's Unpair from this box.
 #[tauri::command]
-async fn forget(app: State<'_, Arc<App>>) -> Result<bool, String> {
-    let client = app.running.lock().await.as_ref().map(|r| r.client.clone());
-    let told = zoomriya_laptop::unpair(&app.store, client)
-        .await
-        .map_err(|e| e.to_string())?;
-    app.stop().await;
-    app.say(app.words.not_paired);
-    Ok(told)
-}
-
-/// Uninstalls: the box forgets this laptop, then the app and everything it
-/// keeps are removed, and it quits.
-#[tauri::command]
-async fn uninstall(app: State<'_, Arc<App>>, handle: AppHandle) -> Result<(), String> {
-    let client = app.running.lock().await.as_ref().map(|r| r.client.clone());
-    if let Err(e) = zoomriya_laptop::unpair(&app.store, client).await {
+async fn unpair(app: State<'_, Arc<App>>) -> Result<Unpaired, String> {
+    app.unpair().await.map_err(|e| {
         warn!("unpairing: {e:#}");
-    }
-    app.stop().await;
-    let store = app.store.clone();
-    let removed = async_runtime::spawn_blocking(move || remove_app(&store))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| format!("{e:#}")));
-    if let Err(e) = removed {
-        warn!("removing the app: {e}");
-        return Err(app.words.uninstall_failed.into());
-    }
-    handle.exit(0);
-    Ok(())
-}
-
-/// Removes the app and what it keeps, the way this system does. Windows'
-/// uninstaller and the Linux packages' script delete the data themselves,
-/// once this app has quit: Windows cannot delete files that Tor still holds.
-/// A Mac's app goes to the Trash, an AppImage is deleted.
-fn remove_app(store: &Store) -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    if cfg!(target_os = "macos") {
-        let bundle = exe
-            .ancestors()
-            .find(|p| p.extension().is_some_and(|e| e == "app"))
-            .ok_or_else(|| anyhow::anyhow!("not in an app bundle"))?;
-        store.remove_all()?;
-        return to_trash(bundle);
-    }
-    if cfg!(windows) {
-        let uninstaller = exe.with_file_name("uninstall.exe");
-        anyhow::ensure!(uninstaller.is_file(), "no uninstaller");
-        // Silent: it closes this app, then runs `zoomriya --uninstall`.
-        std::process::Command::new(uninstaller).arg("/S").spawn()?;
-        return Ok(());
-    }
-    if let Some(image) = std::env::var_os("APPIMAGE") {
-        store.remove_all()?;
-        return Ok(std::fs::remove_file(image)?);
-    }
-    if exe.starts_with("/usr") {
-        // The package's script closes this app, then cleans up for each user.
-        let remove: &[&str] = if Path::new("/usr/bin/dpkg").exists() {
-            &["dpkg", "--remove", PACKAGE]
-        } else {
-            &["rpm", "--erase", PACKAGE]
-        };
-        let ok = std::process::Command::new("pkexec")
-            .args(remove)
-            .status()?
-            .success();
-        anyhow::ensure!(ok, "the package was not removed");
-    }
-    Ok(())
-}
-
-/// The Linux package's name, in both the .deb and the .rpm.
-const PACKAGE: &str = "zoomriya-connect";
-
-#[cfg(target_os = "macos")]
-fn to_trash(path: &Path) -> anyhow::Result<()> {
-    use objc2_foundation::{NSFileManager, NSString, NSURL};
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-    NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, None)
-        .map_err(|e| anyhow::anyhow!("{}", e.localizedDescription()))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn to_trash(_: &Path) -> anyhow::Result<()> {
-    anyhow::bail!("only on a Mac")
+        app.words.unpair_failed.into()
+    })
 }
 
 /// `zoomriya --uninstall`: what the uninstallers run, without a window.
@@ -375,19 +402,20 @@ fn main() -> std::process::ExitCode {
         }
     };
     let builder = tauri::Builder::default();
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         open(app, Site::Apps)
     }));
 
     let app = builder
-        .invoke_handler(tauri::generate_handler![info, pair, forget, uninstall])
+        .invoke_handler(tauri::generate_handler![info, press, pair, unpair])
         .setup(move |app| {
             // In the menu bar only: no Dock icon, also when run unpackaged.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let dir = default_dir()?;
             let status = MenuItem::with_id(app, "status", words.looking, false, None::<&str>)?;
+            let pairing = MenuItem::with_id(app, "pair", words.pair, true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
@@ -396,8 +424,7 @@ fn main() -> std::process::ExitCode {
                     &MenuItem::with_id(app, "open", words.open, true, None::<&str>)?,
                     &MenuItem::with_id(app, "desktop", words.open_desktop, true, None::<&str>)?,
                     &PredefinedMenuItem::separator(app)?,
-                    &MenuItem::with_id(app, "pair", words.pair, true, None::<&str>)?,
-                    &MenuItem::with_id(app, "uninstall", words.uninstall, true, None::<&str>)?,
+                    &pairing,
                     &MenuItem::with_id(app, "quit", words.quit, true, None::<&str>)?,
                 ],
             )?;
@@ -405,14 +432,7 @@ fn main() -> std::process::ExitCode {
                 .tooltip("ZOOMRIYA Connect")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => open(app, Site::Apps),
-                    "desktop" => open(app, Site::Desktop),
-                    "pair" => show_pair_window(app),
-                    "uninstall" => show_uninstall_window(app),
-                    "quit" => app.exit(0),
-                    _ => {}
-                });
+                .on_menu_event(|app, event| act(app, event.id.as_ref()));
             if cfg!(target_os = "macos") {
                 // The shape only: macOS colours it for a light or dark menu bar.
                 tray = tray.icon_templated(tauri::include_image!("icons/menu-bar.png"));
@@ -426,9 +446,15 @@ fn main() -> std::process::ExitCode {
                 words,
                 running: tokio::sync::Mutex::new(None),
                 status,
+                pairing,
+                said: Mutex::new((words.looking.into(), false)),
+                unpairing: AtomicBool::new(false),
             });
             app.manage(state.clone());
             let handle = app.handle().clone();
+            if !has_tray() {
+                show_window(&handle, "main", "ZOOMRIYA Connect");
+            }
             #[cfg(target_os = "linux")]
             if let Some(only) = only {
                 let handle = handle.clone();
@@ -450,9 +476,6 @@ fn main() -> std::process::ExitCode {
                     // Started by the person (it never starts on its own):
                     // what they want is ZOOMRIYA in the browser.
                     open(&handle, Site::Apps);
-                    // On its own: the system may wait for the person.
-                    let s = state.clone();
-                    async_runtime::spawn(async move { s.trust().await });
                 }
                 // Keep the connection up, so pages open at once.
                 loop {
@@ -475,6 +498,16 @@ fn main() -> std::process::ExitCode {
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = event {
             open(_app, Site::Apps);
+        }
+        // The window instead of a tray icon: closing it quits.
+        if let RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } = &event
+            && label == "main"
+        {
+            _app.exit(0);
         }
         // Closing the pairing window keeps the app in the tray; Quit ends it.
         if let RunEvent::ExitRequested { api, code, .. } = event

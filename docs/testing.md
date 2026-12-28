@@ -97,21 +97,19 @@ uninstaller runs):
 | `apt install` of the 0.1.0 `.deb` on a laptop | ✅ Installs; pairs; `zoomriya.localhost:7480` opens |
 | `apt remove`, `dnf remove`, a real Mac and Windows PC | Not tried yet |
 
-## Trusting the box's authority
+## The laptop app's window
 
-20 December 2026, against a real box, in a test home folder with Chrome's
-list and a Firefox profile (`zoomriya-laptop trust` and `untrust`, what the
-app does after pairing and on Forget):
+27 December 2026, version 0.1.5, on a Linux desktop without tray icons and in
+a test display:
 
 | Check | Result |
 |---|---|
-| Accepted authorities | Only one limited to `.local` and home addresses (unit tests: none without limits, none for `com` or internet addresses) |
-| Trust | ✅ Added to Chrome's list (made, as there was none) and the Firefox profile |
-| Chromium opens `https://<name>.local:7443`, `https://<address>:7443`, `https://<name>.local/` | ✅ All three without a warning; all three refused again once removed |
-| Asked again for the same authority | ✅ No |
-| Untrust | ✅ Gone from both lists |
-| The 0.1.1 `.deb` on a laptop with Firefox already open | Authority added to both Firefox profiles; Firefox still warned until restarted, as it reads the list only at start |
-| Mac (password) and Windows (one question) | Not tried yet |
+| Opens a normal window; closing it quits | ✅ |
+| Three dots: Pair with a box, or Unpair from this box when paired | ✅ English and French |
+| Unpair, cancelled at the password | ✅ Nothing changes (the password window played by a stand-in) |
+| Unpair while the box is unreachable | ✅ Forgotten here, after about 40 s |
+| Package removed while paired | ✅ The box forgot the laptop; no folder, and no certificate from an earlier version, left |
+| The system's own password window | Not tried yet |
 
 ## Laptop app on macOS and Windows
 
@@ -125,10 +123,10 @@ are not signed, so macOS and Windows warn when they are opened.
 | Pairing at home | macOS asks to allow the local network; the box is found after Allow | Pairs with the firewall's question allowed, and refused |
 | Open ZOOMRIYA, Open Box Desktop | Safari, Chrome, Firefox | Edge, Chrome, Firefox |
 | Opening the app a second time | Opens ZOOMRIYA, one copy running | The same |
-| Forget this box | Asks first, then forgets here and on the box: Box Desktop no longer lists the laptop | The same |
-| Trusting the box | After pairing, macOS asks for the password once; Safari, Chrome and Firefox open `https://<name>.local:7443` without a warning; Forget and Uninstall remove it from the login keychain | Windows asks once; Edge, Chrome and Firefox open it without a warning; Forget and Uninstall remove it (Windows asks again) |
-| Uninstall ZOOMRIYA Connect… (in the app) | The box forgets the laptop; the app goes to the Trash; nothing left in `~/Library` (Application Support, Caches, WebKit, Preferences) | The box forgets the laptop; the app leaves Apps; no `com.zoomriya.laptop` folder in `%APPDATA%` or `%LOCALAPPDATA%` |
-| Removing it the usual way | Dragging it to the Trash leaves its folders: use the app's Uninstall | Settings › Apps › Uninstall: the same as the app's Uninstall |
+| Unpair from this box | Asks for Touch ID or the password, then forgets here and on the box: Box Desktop no longer lists the laptop | Asks for Windows Hello or the PIN, then the same |
+| Certificates | The app adds none, and macOS asks for nothing after pairing | The same |
+| The sandbox | Pairing, opening the browser and reconnecting all work in it | None |
+| Uninstalling | Unpair, then drag it to the Trash | Settings › Apps › Uninstall: the box forgets the laptop; no `com.zoomriya.laptop` folder in `%APPDATA%` or `%LOCALAPPDATA%` |
 | The laptop set to French | The menu and the window are in French | The same |
 | After sleep, and on another network | Connects again by itself | The same |
 

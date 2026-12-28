@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The person's own password, asked every time before unpairing. -->
+<policyconfig>
+  <vendor>ZOOMRIYA Inc.</vendor>
+  <vendor_url>https://zoomriya.com</vendor_url>
+  <icon_name>zoomriya</icon_name>
+  <action id="com.zoomriya.laptop.unpair">
+    <description>Unpair from the box</description>
+    <description xml:lang="fr">Dissocier du boîtier</description>
+    <message>Unpair from this box? This computer can no longer reach it.</message>
+    <message xml:lang="fr">Dissocier ce boîtier ? Cet ordinateur ne pourra plus y accéder.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

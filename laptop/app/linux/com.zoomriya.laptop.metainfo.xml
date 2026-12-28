@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Lists the app in the system's software app, which can then uninstall it. -->
+<component type="desktop-application">
+  <id>com.zoomriya.laptop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>ZOOMRIYA Connect</name>
+  <summary>Connects this laptop to your ZOOMRIYA Box</summary>
+  <summary xml:lang="fr">Connecte cet ordinateur à votre ZOOMRIYA Box</summary>
+  <developer id="com.zoomriya">
+    <name>ZOOMRIYA Inc.</name>
+  </developer>
+  <description>
+    <p>Connects this laptop to your ZOOMRIYA Box, at home and away. ZOOMRIYA itself opens in your browser.</p>
+    <p xml:lang="fr">Connecte cet ordinateur à votre ZOOMRIYA Box, à la maison comme ailleurs. ZOOMRIYA s'ouvre dans votre navigateur.</p>
+  </description>
+  <launchable type="desktop-id">ZOOMRIYA Connect.desktop</launchable>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <icon type="stock">zoomriya</icon>
+  <pkgname>zoomriya-connect</pkgname>
+  <url type="homepage">https://zoomriya.com</url>
+  <content_rating type="oars-1.1"/>
+</component>

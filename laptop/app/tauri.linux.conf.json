@@ -18,7 +18,7 @@
     "linux": {
       "deb": {
         "depends": [
-          "libnss3-tools",
+          "polkitd | policykit-1",
           "libc6",
           "libgcc-s1",
           "liblzma5",
@@ -30,11 +30,15 @@
           "libjavascriptcoregtk-4.1-0",
           "libsoup-3.0-0"
         ],
-        "preRemoveScript": "linux/prerm.sh"
+        "preRemoveScript": "linux/prerm.sh",
+        "files": {
+          "/usr/share/metainfo/com.zoomriya.laptop.metainfo.xml": "linux/com.zoomriya.laptop.metainfo.xml",
+          "/usr/share/polkit-1/actions/com.zoomriya.laptop.policy": "linux/com.zoomriya.laptop.policy"
+        }
       },
       "rpm": {
         "depends": [
-          "nss-tools",
+          "polkit",
           "ld-linux-x86-64.so.2()(64bit)",
           "libc.so.6()(64bit)",
           "libdl.so.2()(64bit)",
@@ -54,7 +58,11 @@
           "libjavascriptcoregtk-4.1.so.0()(64bit)",
           "libsoup-3.0.so.0()(64bit)"
         ],
-        "preRemoveScript": "linux/prerm.sh"
+        "preRemoveScript": "linux/prerm.sh",
+        "files": {
+          "/usr/share/metainfo/com.zoomriya.laptop.metainfo.xml": "linux/com.zoomriya.laptop.metainfo.xml",
+          "/usr/share/polkit-1/actions/com.zoomriya.laptop.policy": "linux/com.zoomriya.laptop.policy"
+        }
       }
     }
   }

@@ -106,16 +106,17 @@ The `.local` addresses do use HTTPS: there the browser talks to the box
 straight over the home network, with no laptop app in between, so another
 device on the same network could otherwise read it.
 
-### No warning on the `.local` addresses
+### The warning on the `.local` addresses
 
-After pairing, the laptop app trusts the box's own certificate authority, so
-the `.local` addresses open without a warning.
+The laptop app does not change what the laptop trusts, so a browser warns once
+at a `.local` address. The app's own addresses never do, and browsers treat
+them as secure: the microphone and camera work there.
 
 | Case | What happens |
 |---|---|
-| Browser already open when the app trusts the box | Firefox reads its certificate list only when it starts: the warning stays until every Firefox window is closed and opened again. Restart other browsers too if the warning stays |
-| The authority's name | "ZOOMRIYA Box" and the box's name on the day the authority was made; it keeps that name if the box is renamed, and still covers the new name |
-| Uninstalling the app or Forget | The authority is taken out of the laptop's lists |
+| Opened from the app, `http://zoomriya.localhost:7480` | No certificate, no warning |
+| `https://<name>.local`, typed in a browser | A warning; the person may continue |
+| A laptop whose app, before 0.1.5, made it trust the box | Still no warning, until it is unpaired or the app is uninstalled. A browser that has opened the address then refuses it, without a way to continue: use the app, or clear that site in the browser |
 
 ## 5. Guests
 

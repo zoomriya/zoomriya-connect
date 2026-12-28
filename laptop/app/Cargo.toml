@@ -24,12 +24,28 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zoomriya-laptop = { path = ".." }
 
-# On Linux it brings in zbus; there zoomriya_laptop::single does its work.
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# On Linux it brings in zbus; there zoomriya_laptop::single does its work. A
+# Mac opens an app only once by itself.
+[target.'cfg(windows)'.dependencies]
 tauri-plugin-single-instance = "2.5"
+# Windows Hello or the PIN, before unpairing. The version Tauri brings in.
+windows = { version = "0.62", features = ["Security_Credentials_UI"] }
+
+# Whether the desktop shows tray icons. The version Tauri brings in already.
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext"] }
 
-[lints]
-workspace = true
+# The workspace's, except that `confirm` may call macOS's password check.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

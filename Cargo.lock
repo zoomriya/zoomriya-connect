@@ -5194,6 +5194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-local-authentication"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48e0b8b339e0d9d2ed4416b7f93f9d4daadff7d4dd797f89867cde11aeac607"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-quartz-core"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10791,7 +10802,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zoomriya-connectd"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "axum",
@@ -10838,11 +10849,11 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-ffi"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "zoomriya-keys"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chacha20poly1305",
  "data-encoding",
@@ -10861,7 +10872,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-laptop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -10872,6 +10883,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iroh",
+ "objc2-app-kit",
+ "objc2-foundation",
  "rcgen",
  "serde",
  "serde_json",
@@ -10890,10 +10903,14 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-laptop-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
+ "block2",
+ "gio",
+ "objc2",
  "objc2-foundation",
+ "objc2-local-authentication",
  "serde",
  "sys-locale",
  "tauri",
@@ -10902,12 +10919,13 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows",
  "zoomriya-laptop",
 ]
 
 [[package]]
 name = "zoomriya-link"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -10932,7 +10950,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-meet"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -10951,7 +10969,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-proto"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -10960,7 +10978,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-punch"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -10973,7 +10991,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-tor"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "arti-client",

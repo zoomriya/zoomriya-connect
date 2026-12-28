@@ -6,7 +6,7 @@
 //! |---|---|
 //! | [`store`] | Keys and the paired box, in the user's app data folder |
 //! | [`serve`] | The box at `zoomriya.localhost:7480` in the browser |
-//! | [`trust`] | The box's certificate authority, trusted by the laptop's browsers |
+//! | [`trust`] | Taking out the certificate authority earlier versions added |
 
 pub mod log;
 pub mod serve;
@@ -189,10 +189,23 @@ pub async fn server(store: &Store, port: u16) -> Result<(Arc<Client>, Arc<Server
 }
 
 /// Opens `url` in the laptop's default browser.
+#[cfg(target_os = "macos")]
 pub fn open_in_browser(url: &str) -> Result<()> {
-    let mut cmd = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else if cfg!(windows) {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    // Asked of macOS itself: the sandbox may stop other programs.
+    let url = NSURL::URLWithString(&NSString::from_str(url)).context("not an address")?;
+    anyhow::ensure!(
+        NSWorkspace::sharedWorkspace().openURL(&url),
+        "macOS did not open the browser"
+    );
+    Ok(())
+}
+
+/// Opens `url` in the default browser.
+#[cfg(not(target_os = "macos"))]
+pub fn open_in_browser(url: &str) -> Result<()> {
+    let mut cmd = if cfg!(windows) {
         let mut c = std::process::Command::new("rundll32");
         c.arg("url.dll,FileProtocolHandler");
         c
