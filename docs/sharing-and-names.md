@@ -34,6 +34,8 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 |---|---|
 | When the box listens | Only while a guest link is on and remote access is on |
 | Guests at once | 40 new connections a minute; an offer is answered once, and within 15 minutes |
+| Who keeps a place | 24 guests at once. A guest whose link does not open goes after 30 seconds, and first when every place is taken |
+| The home network address | Told only to guests behind the same router |
 | What the page accepts from a box | Data, pictures and music, never a page or a script |
 
 | The guest port | |

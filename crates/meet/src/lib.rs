@@ -27,13 +27,13 @@ use tracing::debug;
 
 /// Our kind of message, in Nostr's "ephemeral" range (20000 to 29999).
 pub const KIND: u64 = 23_717;
-/// Public servers that pass our messages on, checked 27 December 2026. The
+/// Public servers that pass our messages on, checked 28 December 2026. The
 /// guests' viewer page uses the same ones.
 pub const SERVERS: [&str; 5] = [
     "wss://relay.snort.social",
-    "wss://nos.lol",
+    "wss://relay.nostr.com",
     "wss://relay.primal.net",
-    "wss://nostr.mom",
+    "wss://nostr.21crypto.ch",
     "wss://offchain.pub",
 ];
 /// The largest message read: an offer is about 3 KB.

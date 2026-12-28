@@ -17,9 +17,9 @@ guests_socket = "/run/zoomriya-link/guests.sock"
 guest_page = "https://zoomriya.app/"
 introducers = [
     "wss://relay.snort.social",
-    "wss://nos.lol",
+    "wss://relay.nostr.com",
     "wss://relay.primal.net",
-    "wss://nostr.mom",
+    "wss://nostr.21crypto.ch",
     "wss://offchain.pub",
 ]
 

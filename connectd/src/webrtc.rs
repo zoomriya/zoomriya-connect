@@ -56,6 +56,8 @@ const MAX_QUEUED: usize = 8 << 20;
 const LOW_MARK: usize = 256 << 10;
 /// A connection that does not come up in this time goes.
 const COME_UP: Duration = Duration::from_secs(45);
+/// How long a guest may stay connected without a link that opens.
+const PROVE: Duration = Duration::from_secs(30);
 /// How long an offer waits for the box to learn its public address.
 const LEARN: Duration = Duration::from_secs(4);
 
@@ -137,6 +139,8 @@ struct Session {
     queue: VecDeque<(bool, Vec<u8>)>,
     queued: usize,
     started: Instant,
+    /// Since when no link of theirs opens; `None` while one does.
+    unproven: Option<Instant>,
     alive: bool,
 }
 
@@ -149,6 +153,43 @@ impl Drop for Session {
 }
 
 impl Session {
+    fn new(key: u64, rtc: Rtc, agent: String) -> Self {
+        let now = Instant::now();
+        Self {
+            key,
+            rtc,
+            agent,
+            peer: None,
+            channel: None,
+            requests: HashMap::new(),
+            queue: VecDeque::new(),
+            queued: 0,
+            started: now,
+            unproven: Some(now),
+            alive: true,
+        }
+    }
+
+    /// Photos answers a guest's request well only with a link that opens, and
+    /// says "gone" (410) once it is off or has expired.
+    fn judge(&mut self, status: u16) {
+        match status {
+            200..=299 => self.unproven = None,
+            410 => {
+                self.unproven.get_or_insert_with(Instant::now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Connected, but for too long without a link that opens.
+    fn outstayed(&self, now: Instant) -> bool {
+        self.channel.is_some()
+            && self
+                .unproven
+                .is_some_and(|t| now.saturating_duration_since(t) > PROVE)
+    }
+
     /// Queues a frame; [`Self::flush`] sends what fits.
     fn write(&mut self, binary: bool, bytes: Vec<u8>) {
         self.queued += bytes.len();
@@ -181,6 +222,7 @@ impl Session {
         let id = up.request.to_be_bytes();
         match up.what {
             What::Head(h) => {
+                self.judge(h.status);
                 if let Ok(json) = serde_json::to_vec(&h) {
                     self.write(false, json);
                 }
@@ -192,6 +234,23 @@ impl Session {
             }
         }
     }
+}
+
+/// Makes room for one more guest. When every place is taken, whoever has been
+/// connected longest without a link that opens goes; `false` if all have one.
+fn make_room(sessions: &mut Vec<Session>) -> bool {
+    if sessions.len() < MAX_SESSIONS {
+        return true;
+    }
+    let oldest = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.unproven.map(|t| (t, i)))
+        .min();
+    let Some((_, i)) = oldest else { return false };
+    debug!("a guest without a link that opens made room");
+    sessions.remove(i);
+    true
 }
 
 /// The box's own addresses, and its sockets.
@@ -317,25 +376,13 @@ async fn serve(target: PathBuf, mut offers: mpsc::Receiver<New>, mut own: Own) -
                 later.push((since, new));
                 continue;
             }
-            let r = if sessions.len() >= MAX_SESSIONS {
-                Err(anyhow::anyhow!("too many guests"))
-            } else {
-                answer(&new.offer, &net, own.seen())
-            };
+            let r = answer(&new.offer, &net, own.seen()).and_then(|a| {
+                anyhow::ensure!(make_room(&mut sessions), "too many guests");
+                Ok(a)
+            });
             let _ = new.reply.send(r.map(|(rtc, sdp)| {
                 info!("a guest is connecting");
-                sessions.push(Session {
-                    key: next_key,
-                    rtc,
-                    agent: new.offer.agent,
-                    peer: None,
-                    channel: None,
-                    requests: HashMap::new(),
-                    queue: VecDeque::new(),
-                    queued: 0,
-                    started: Instant::now(),
-                    alive: true,
-                });
+                sessions.push(Session::new(next_key, rtc, new.offer.agent));
                 next_key += 1;
                 sdp
             }));
@@ -363,6 +410,10 @@ async fn serve(target: PathBuf, mut offers: mpsc::Receiver<New>, mut own: Own) -
             }
             if s.channel.is_none() && s.started.elapsed() > COME_UP {
                 debug!("a guest did not get through");
+                s.alive = false;
+            }
+            if s.outstayed(Instant::now()) {
+                debug!("a guest has no link that opens");
                 s.alive = false;
             }
         }
@@ -448,7 +499,7 @@ fn answer(offer: &Offer, net: &Net, seen: Option<Seen>) -> Result<(Rtc, String)>
     if let Some((_, at)) = &net.v6 {
         rtc.add_local_candidate(Candidate::host(*at, "udp")?);
     }
-    let at_home = public.is_none_or(|p| offers_address(&offer.sdp, p.ip()));
+    let at_home = behind_our_router(&offer.sdp, seen);
     let sdp = SdpOffer::from_sdp_string(&offer.sdp).context("the offer")?;
     let sdp = rtc
         .sdp_api()
@@ -467,6 +518,17 @@ fn candidate_address(line: &str) -> Option<IpAddr> {
         .nth(4)?
         .parse()
         .ok()
+}
+
+/// Whether the guest comes from the same public IPv4 address as the box. Not
+/// when the box does not know its own: then nobody learns its home address.
+fn behind_our_router(sdp: &str, seen: Option<Seen>) -> bool {
+    let ours = match seen {
+        Some(Seen::At(a)) => *a.ip(),
+        Some(Seen::Strict(ip)) => ip,
+        None => return false,
+    };
+    offers_address(sdp, IpAddr::V4(ours))
 }
 
 fn offers_address(sdp: &str, ip: IpAddr) -> bool {
@@ -498,6 +560,8 @@ fn event(s: &mut Session, e: Event, target: &Arc<PathBuf>, up: &mpsc::Sender<Up>
         Event::IceConnectionStateChange(IceConnectionState::Disconnected) => s.alive = false,
         Event::ChannelOpen(id, label) if label == CHANNEL && s.channel.is_none() => {
             s.channel = Some(id);
+            // Their time to open a link starts now.
+            s.unproven = Some(Instant::now());
             if let Some(mut ch) = s.rtc.channel(id) {
                 ch.set_buffered_amount_low_threshold(LOW_MARK);
             }
@@ -824,6 +888,70 @@ mod tests {
         ] {
             assert!(!allowed(no.0, no.1), "{no:?}");
         }
+    }
+
+    fn session(key: u64) -> Session {
+        let rtc = RtcConfig::new()
+            .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+            .build(Instant::now());
+        Session::new(key, rtc, String::new())
+    }
+
+    #[test]
+    fn places_are_for_guests_whose_link_opens() {
+        let mut all: Vec<Session> = (0..MAX_SESSIONS as u64).map(session).collect();
+        for s in &mut all {
+            s.judge(200);
+        }
+        assert!(!make_room(&mut all), "nobody watching is sent away");
+        // A wrong code, or an album that is not there, changes nothing.
+        all[3].judge(404);
+        assert!(!make_room(&mut all));
+        // Links turned off: the first goes first.
+        all[7].judge(410);
+        all[7].unproven = Some(Instant::now() - Duration::from_secs(5));
+        all[2].judge(410);
+        assert!(make_room(&mut all));
+        assert_eq!(all.len(), MAX_SESSIONS - 1);
+        assert!(all.iter().all(|s| s.key != 7));
+        assert!(make_room(&mut all), "there is a place now");
+        assert_eq!(all.len(), MAX_SESSIONS - 1);
+    }
+
+    /// Everybody goes on as before but the guest who never opens a link.
+    #[test]
+    fn a_guest_without_a_link_does_not_stay() {
+        let mut a = session(1);
+        a.channel = Some(a.rtc.sdp_api().add_channel(CHANNEL.into()));
+        let later = Instant::now() + PROVE + Duration::from_secs(1);
+        assert!(!a.outstayed(Instant::now()));
+        assert!(a.outstayed(later));
+        a.judge(404);
+        assert!(a.outstayed(later));
+        a.judge(204);
+        assert!(!a.outstayed(later));
+        a.judge(410);
+        assert!(!a.outstayed(Instant::now()), "time to read what it says");
+        assert!(a.outstayed(later));
+    }
+
+    #[test]
+    fn only_guests_behind_our_router_learn_the_home_address() {
+        let sdp = "v=0\r\na=candidate:2 1 udp 1694498815 81.2.69.142 6000 typ srflx raddr 0.0.0.0 rport 9\r\n";
+        let ip = |s: &str| s.parse::<Ipv4Addr>().expect("ip");
+        let at = |s: &str| Some(Seen::At(s.parse().expect("addr")));
+        assert!(behind_our_router(sdp, at("81.2.69.142:7000")));
+        assert!(!behind_our_router(sdp, at("81.2.69.143:7000")));
+        // A strict router: the port is not known, the address is.
+        assert!(behind_our_router(
+            sdp,
+            Some(Seen::Strict(ip("81.2.69.142")))
+        ));
+        assert!(!behind_our_router(
+            sdp,
+            Some(Seen::Strict(ip("81.2.69.143")))
+        ));
+        assert!(!behind_our_router(sdp, None));
     }
 
     #[test]
