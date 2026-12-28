@@ -73,7 +73,7 @@ fn guests_socket() -> PathBuf {
     PathBuf::from("/run/zoomriya-link/guests.sock")
 }
 fn guest_page() -> String {
-    "https://zoomriya.com/view/".into()
+    "https://zoomriya.app/".into()
 }
 fn introducers() -> Vec<String> {
     zoomriya_meet::SERVERS.map(String::from).to_vec()
