@@ -120,6 +120,12 @@ fn write_for_photos(file: &Path, f: &ForPhotos) -> Result<()> {
         let mut out = opts
             .open(&tmp)
             .with_context(|| format!("writing {}", tmp.display()))?;
+        // The service's umask (0077) would take the group's reading away.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            out.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+        }
         std::io::Write::write_all(&mut out, &serde_json::to_vec(f)?)?;
     }
     std::fs::rename(&tmp, file).with_context(|| format!("writing {}", file.display()))
