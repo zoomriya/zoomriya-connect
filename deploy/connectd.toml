@@ -14,7 +14,7 @@ api_socket = "/run/zoomriya-connect/api.sock"
 # sealed messages by which paired devices, guests' browsers and the box find
 # each other. The apps and the viewer page use the same servers.
 guests_socket = "/run/zoomriya-link/guests.sock"
-guest_page = "https://zoomriya.app/"
+guest_page = "https://guest.zoomriya.app/"
 introducers = [
     "wss://relay.snort.social",
     "wss://relay.nostr.com",

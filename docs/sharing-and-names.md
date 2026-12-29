@@ -11,7 +11,7 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 |---|---|
 | With the family's own name, the router opened the guest port | ✅ `https://share.home.<domain>:8443/photos/view/<code>`, from anywhere |
 | The same over IPv6 | ✅ For guests with IPv6, once the router's IPv6 firewall lets TCP 8443 in |
-| Without an own name, or the router refused the port | ✅ `https://zoomriya.app/#<box's guest key>.<code>`: the guest's browser connects directly to the box |
+| Without an own name, or the router refused the port | ✅ `https://guest.zoomriya.app/#<box's guest key>.<code>`: the guest's browser connects directly to the box |
 | Remote access is off | Works at home only |
 
 ### Directly from the guest's browser

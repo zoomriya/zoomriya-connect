@@ -180,9 +180,9 @@ mod tests {
     #[test]
     fn a_link_keeps_its_secret_from_the_website() {
         let key = GuestKey::from_bytes([7; 32]);
-        let l = link_start("https://zoomriya.app/", &key);
+        let l = link_start("https://guest.zoomriya.app/", &key);
         let (site, secret) = l.split_once('#').expect("#");
-        assert_eq!(site, "https://zoomriya.app/");
+        assert_eq!(site, "https://guest.zoomriya.app/");
         assert_eq!(secret, format!("{}.", key.public_b64()));
     }
 }

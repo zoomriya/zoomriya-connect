@@ -4,7 +4,7 @@
 //! | Way in | When | How |
 //! |---|---|---|
 //! | The door, `https://share.home.<domain>:8443` | The family has its own name | connectd asks the router (UPnP) to open TCP 8443 to the box; over IPv6 the router's firewall must let it in |
-//! | The viewer page, `https://zoomriya.app/#…` | Remote access is on | The photos come straight from the box, over WebRTC ([`crate::web_guests`]) |
+//! | The viewer page, `https://guest.zoomriya.app/#…` | Remote access is on | The photos come straight from the box, over WebRTC ([`crate::web_guests`]) |
 //! | Otherwise | Always | Guest links work at home |
 //!
 //! The door is checked from outside, through Tor, as a stranger would see
@@ -316,7 +316,7 @@ mod tests {
         let f = dir.path().join("guests.json");
         let g = ForPhotos {
             door: Some("https://share.home.smith.ca:8443".into()),
-            web: Some("https://zoomriya.app/#key.".into()),
+            web: Some("https://guest.zoomriya.app/#key.".into()),
         };
         write_for_photos(&f, &g).expect("write");
         let back: serde_json::Value =
