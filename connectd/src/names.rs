@@ -504,10 +504,7 @@ pub async fn keep(ctx: Arc<Ctx>) {
             let changed = last
                 .as_ref()
                 .is_none_or(|(ls, la, laaaa)| *ls != s || *la != a || *laaaa != aaaa);
-            if ctx.away.on()
-                && changed
-                && !(a.is_empty() && aaaa.is_empty() && reach.published_at.is_none())
-            {
+            if ctx.away.on() && changed && !(a.is_empty() && aaaa.is_empty() && last.is_none()) {
                 match set_records(&s, &a, &aaaa).await {
                     Ok(()) => {
                         info!(home = %s.home(), "the names' addresses changed");

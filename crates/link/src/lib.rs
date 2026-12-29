@@ -5,7 +5,6 @@
 //! | Module | What |
 //! |---|---|
 //! | [`find`] | The boxes announcing themselves on the home network |
-//! | [`dht`] | The box's sealed record in the BitTorrent DHT, for finding it from away |
 //! | [`device`] | The device key, which vouches for the link key |
 //! | [`pair`] | Pairing a laptop with the short code |
 //! | [`client`] | The connection to a paired box, and streams to its web servers |
@@ -13,7 +12,6 @@
 
 pub mod client;
 pub mod device;
-pub mod dht;
 pub mod find;
 pub mod pair;
 

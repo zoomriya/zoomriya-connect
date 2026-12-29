@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use zoomriya_keys::{
     PublicKey,
     pake::{self, Side},
-    record::RecordSecret,
+    secret::MeetSecret,
 };
 use zoomriya_proto::{
     laptop::{LaptopFinish, LaptopHello, normalise_code},
@@ -46,8 +46,8 @@ pub struct Paired {
     pub box_key: PublicKey,
     /// Where the box can be reached directly.
     pub addrs: Vec<SocketAddr>,
-    /// The secret behind the box's DHT record, if it gave one.
-    pub record: Option<RecordSecret>,
+    /// The secret for introductions, if it gave one.
+    pub meet_secret: Option<MeetSecret>,
     /// The box's onion address, if its relay runs behind Tor.
     pub onion: Option<String>,
 }
@@ -151,7 +151,7 @@ pub async fn laptop(
         match serde_json::from_str(&line(&mut recv).await?).map_err(|_| PairError::Broken)? {
             PairResponse::Paired {
                 addrs: said,
-                record,
+                meet_secret,
                 onion,
             } => {
                 let mut all = addrs.to_vec();
@@ -161,7 +161,7 @@ pub async fn laptop(
                 Ok(Paired {
                     box_key,
                     addrs: all,
-                    record: record.and_then(|r| RecordSecret::from_b64(&r).ok()),
+                    meet_secret: meet_secret.and_then(|r| MeetSecret::from_b64(&r).ok()),
                     onion: onion.filter(|o| crate::onion_ok(o)),
                 })
             }

@@ -5,8 +5,9 @@
 //! zoomriya-laptop pair CODE      pair at home with the code Box Desktop shows
 //! zoomriya-laptop run [--no-open] connect, and serve the box to the browser
 //! zoomriya-laptop status         paired or not
-//! zoomriya-laptop check-away     reach the box only through its DHT record
 //! zoomriya-laptop check-tor      reach the box only through its relay over Tor
+//! zoomriya-laptop check-nostr    reach the box only by Nostr and STUN: no Tor
+//! zoomriya-laptop check-address  this network's public address, by STUN
 //! zoomriya-laptop forget         forget the box
 //! ```
 
@@ -17,8 +18,9 @@ use zoomriya_laptop::{
     serve::{PORT, Site},
     store::{Store, default_dir},
 };
+use zoomriya_punch::Seen;
 
-const USAGE: &str = "usage: zoomriya-laptop (pair CODE | run [--no-open] | status | check-away | check-tor | untrust | forget)";
+const USAGE: &str = "usage: zoomriya-laptop (pair CODE | run [--no-open] | status | check-tor | check-nostr | check-address | untrust | forget)";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -40,8 +42,9 @@ async fn main() -> ExitCode {
         ["run"] => run(true).await,
         ["run", "--no-open"] => run(false).await,
         ["status"] => status(),
-        ["check-away"] => check_away().await,
         ["check-tor"] => check_tor().await,
+        ["check-nostr"] => check_nostr().await,
+        ["check-address"] => check_address().await,
         ["untrust"] => store().map(|s| zoomriya_laptop::trust::remove(&s)),
         ["forget"] => forget().await,
         _ => {
@@ -102,25 +105,34 @@ fn status() -> Result<()> {
     Ok(())
 }
 
-async fn check_away() -> Result<()> {
-    let c = zoomriya_laptop::check_away(&store()?).await?;
-    match &c.record {
-        None => println!("No record found in the DHT."),
-        Some((addrs, at)) => {
-            println!("The box's record, written at {at}:");
-            for a in addrs {
-                println!("  {a}");
-            }
+fn in_words(seen: Option<Seen>) -> String {
+    match seen {
+        Some(Seen::At(a)) => {
+            format!("This network's public address: {a}, the same for every destination.")
         }
+        Some(Seen::Strict(ip)) => format!(
+            "This network's public address: {ip}, with a new port for every destination. \
+             Over IPv4, a direct path only if the ports count up."
+        ),
+        None => "This network's public IPv4 address was not found.".into(),
     }
+}
+
+async fn check_nostr() -> Result<()> {
+    let start = std::time::Instant::now();
+    let (reached, seen) = zoomriya_laptop::check_nostr(&store()?).await?;
+    println!("{}", in_words(seen));
+    let at = reached?;
     println!(
-        "{}",
-        if c.reached {
-            "Reached the box through its record."
-        } else {
-            "Not reached through the record."
-        }
+        "Reached the box directly by Nostr and STUN in {:.1} s: {at}.",
+        start.elapsed().as_secs_f64()
     );
+    Ok(())
+}
+
+async fn check_address() -> Result<()> {
+    let (answers, seen) = zoomriya_punch::check().await;
+    println!("{answers} servers answered. {}", in_words(seen));
     Ok(())
 }
 
@@ -130,17 +142,7 @@ async fn check_tor() -> Result<()> {
         "Reached the box through Tor in {:.1} s.",
         c.connected_in.as_secs_f64()
     );
-    println!(
-        "{}",
-        match c.seen {
-            Some(zoomriya_punch::Seen::At(a)) => format!("This network's public address: {a}."),
-            Some(zoomriya_punch::Seen::Strict(ip)) => format!(
-                "This network's public address: {ip}, with a new port for every destination. \
-                 Over IPv4, a direct path only if the ports count up."
-            ),
-            None => "This network's public IPv4 address was not found.".into(),
-        }
-    );
+    println!("{}", in_words(c.seen));
     match c.direct_after {
         Some(d) => println!(
             "Moved to a direct path {:.1} s later: {}.",

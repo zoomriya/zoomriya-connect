@@ -3,7 +3,7 @@
 //!
 //! | Off means | |
 //! |---|---|
-//! | The DHT record | No longer published; the last one fades within a day |
+//! | The public servers | The box leaves them, unless a guest link is on: nobody away is introduced |
 //! | Connections | Only over the home network; others are closed at once |
 //! | The box's relay | Lets in the box only |
 //!

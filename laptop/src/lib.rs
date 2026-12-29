@@ -86,7 +86,7 @@ pub async fn pair_at_home(store: &Store, code: &str) -> Result<PairedBox, PairEr
                 let paired = PairedBox {
                     key: p.box_key.into(),
                     addrs: p.addrs,
-                    record: p.record.as_ref().map(|r| r.to_b64()),
+                    meet_secret: p.meet_secret.as_ref().map(|r| r.to_b64()),
                     onion: p.onion.clone(),
                 };
                 store.save_paired(&paired).map_err(|_| PairError::Broken)?;
@@ -109,23 +109,23 @@ pub async fn client(store: &Store) -> Result<Arc<Client>> {
     let (ep, relay) = endpoint(store, &paired).await?;
     let s = store.clone();
     let key = paired.key;
-    let record_text = paired.record.clone();
+    let secret_text = paired.meet_secret.clone();
     let onion = paired.onion.clone();
-    let record = paired
-        .record
+    let meet_secret = paired
+        .meet_secret
         .as_deref()
-        .and_then(|r| zoomriya_keys::record::RecordSecret::from_b64(r).ok());
+        .and_then(|r| zoomriya_keys::secret::MeetSecret::from_b64(r).ok());
     Ok(Arc::new(Client::new(
         ep,
         paired.key.0,
         paired.addrs,
-        record,
+        meet_secret,
         relay,
         Arc::new(move |addrs| {
             let _ = s.save_paired(&PairedBox {
                 key,
                 addrs: addrs.to_vec(),
-                record: record_text.clone(),
+                meet_secret: secret_text.clone(),
                 onion: onion.clone(),
             });
         }),
@@ -216,15 +216,6 @@ pub fn open_in_browser(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// What [`check_away`] found.
-#[derive(Debug)]
-pub struct AwayCheck {
-    /// The addresses in the box's DHT record, and when it wrote them.
-    pub record: Option<(Vec<std::net::SocketAddr>, u64)>,
-    /// Whether the box answered at one of them.
-    pub reached: bool,
-}
-
 /// What [`check_tor`] found.
 #[derive(Debug)]
 pub struct TorCheck {
@@ -299,39 +290,26 @@ pub async fn check_tor(store: &Store, watch: Duration) -> Result<TorCheck> {
     })
 }
 
-/// Reaches the box the way a laptop away from home would: only through
-/// its record in the DHT, never the home network or remembered addresses.
-pub async fn check_away(store: &Store) -> Result<AwayCheck> {
-    use zoomriya_keys::record::RecordSecret;
+/// Reaches the box only by an introduction on the public Nostr servers, with
+/// STUN telling this network's address: no Tor.
+/// Run it on another network than the box's.
+pub async fn check_nostr(store: &Store) -> Result<(Result<String>, Option<zoomriya_punch::Seen>)> {
     let paired = store.paired()?.context("this laptop is not paired")?;
-    let secret = paired
-        .record
+    let meet_secret = paired
+        .meet_secret
         .as_deref()
-        .and_then(|r| RecordSecret::from_b64(r).ok())
-        .context("the box gave no record secret at pairing: pair again")?;
-    let dht = zoomriya_link::dht::Dht::start()?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let record = dht.lookup(&secret, now).await;
-    let mut reached = false;
-    if let Some((addrs, _)) = &record
-        && !addrs.is_empty()
-    {
-        let ep = zoomriya_link::endpoint(store.link_key()?).await?;
-        let to = iroh::EndpointAddr::from_parts(
-            paired.key.0,
-            addrs.iter().map(|a| iroh::TransportAddr::Ip(*a)),
-        );
-        reached = matches!(
-            tokio::time::timeout(
-                Duration::from_secs(10),
-                ep.connect(to, zoomriya_proto::link::LINK_ALPN)
-            )
-            .await,
-            Ok(Ok(_))
-        );
-        ep.close().await;
-    }
-    Ok(AwayCheck { record, reached })
+        .and_then(|r| zoomriya_keys::secret::MeetSecret::from_b64(r).ok())
+        .context("the box gave no secret for introductions at pairing: pair again")?;
+    let ep = zoomriya_link::endpoint(store.link_key()?).await?;
+    let client = Client::new(
+        ep,
+        paired.key.0,
+        Vec::new(),
+        Some(meet_secret),
+        None,
+        Arc::new(|_| {}),
+    );
+    let r = client.check_introduced().await;
+    client.close().await;
+    Ok(r)
 }

@@ -1931,15 +1931,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "document-features"
-version = "0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
-dependencies = [
- "litrs",
-]
-
-[[package]]
 name = "dom_query"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4314,12 +4305,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "litrs"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
-
-[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4376,28 +4361,6 @@ name = "mac-addr"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3d25b0e0b648a86960ac23b7ad4abb9717601dec6f66c165f5b037f3f03065f"
-
-[[package]]
-name = "mainline"
-version = "8.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43e632c9dd114af78fdccb1169f01b89ccc10590df11e55f07cc56c857537de6"
-dependencies = [
- "crc",
- "document-features",
- "dyn-clone",
- "ed25519-dalek",
- "flume",
- "futures-lite",
- "getrandom 0.4.4",
- "lru 0.18.5",
- "serde",
- "serde_bencode",
- "serde_bytes",
- "sha1_smol",
- "thiserror 2.0.21",
- "tracing",
-]
 
 [[package]]
 name = "manyhow"
@@ -6734,16 +6697,6 @@ checksum = "f3a1a3341211875ef120e117ea7fd5228530ae7e7036a779fdc9117be6b3282c"
 dependencies = [
  "ordered-float",
  "serde",
-]
-
-[[package]]
-name = "serde_bencode"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b10865519581b717f198a89998b9aa53fc1d9834f50facb4f327bb5947deba29"
-dependencies = [
- "serde",
- "serde_bytes",
 ]
 
 [[package]]
@@ -10802,7 +10755,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zoomriya-connectd"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -10849,11 +10802,11 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-ffi"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "zoomriya-keys"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "chacha20poly1305",
  "data-encoding",
@@ -10872,7 +10825,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-laptop"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "bytes",
@@ -10903,7 +10856,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-laptop-app"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "block2",
@@ -10925,7 +10878,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-link"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -10933,7 +10886,6 @@ dependencies = [
  "getrandom 0.4.4",
  "iroh",
  "iroh-relay",
- "mainline",
  "mdns-sd",
  "p256 0.14.0",
  "serde",
@@ -10950,7 +10902,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-meet"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -10969,7 +10921,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-proto"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -10978,7 +10930,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-punch"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -10991,7 +10943,7 @@ dependencies = [
 
 [[package]]
 name = "zoomriya-tor"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "arti-client",

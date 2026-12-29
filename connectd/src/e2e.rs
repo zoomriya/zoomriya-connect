@@ -101,8 +101,8 @@ async fn a_phone_from_pairing_to_removal() {
     let devices = Arc::new(Devices::open(&dir.path().join("devices.json")).expect("devices"));
     let box_key = SecretKey::generate();
     let web = web_server().await;
-    let record = zoomriya_keys::record::RecordSecret::generate().expect("secret");
-    let secret_b64 = record.to_b64();
+    let meet_secret = zoomriya_keys::secret::MeetSecret::generate().expect("secret");
+    let secret_b64 = meet_secret.to_b64();
     let link = Link::start(
         box_key.clone(),
         LinkConfig {
@@ -117,7 +117,7 @@ async fn a_phone_from_pairing_to_removal() {
             relay: None,
             onion: None,
             away: crate::away::Away::default(),
-            record: Some(record.clone()),
+            meet_secret: Some(meet_secret.clone()),
         },
         devices.clone(),
     )
@@ -164,11 +164,18 @@ async fn a_phone_from_pairing_to_removal() {
     send.finish().expect("finish");
     let mut recv = BufReader::new(recv);
     let answer: PairResponse = serde_json::from_str(&line(&mut recv).await).expect("answer");
-    let PairResponse::Paired { addrs, record, .. } = answer else {
+    let PairResponse::Paired {
+        addrs, meet_secret, ..
+    } = answer
+    else {
         panic!("{answer:?}")
     };
     assert!(!addrs.is_empty(), "where to reach the box directly");
-    assert_eq!(record, Some(secret_b64.clone()), "how to find it from away");
+    assert_eq!(
+        meet_secret,
+        Some(secret_b64.clone()),
+        "how to find it from away"
+    );
     assert!(devices.by_link(&link_key.public()).is_some());
     conn.close(0u32.into(), b"done");
 
@@ -238,7 +245,7 @@ async fn a_laptop_pairs_with_the_short_code() {
             relay: None,
             onion: None,
             away: crate::away::Away::default(),
-            record: None,
+            meet_secret: None,
         },
         devices.clone(),
     )

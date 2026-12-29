@@ -9,14 +9,14 @@ a gentler tour, read [How it works](how-it-works.md) first.
 
 | Part | Runs on | Job |
 |---|---|---|
-| `connectd/` | The box | Pairing, the device list, the link (iroh), the box's relay and onion service, the DHT record, the router's port, the family's own name, the guests' port, Box Desktop's API |
-| `crates/keys` | Everywhere | Box and device keys; SPAKE2 for laptop pairing; the sealed DHT record |
+| `connectd/` | The box | Pairing, the device list, the link (iroh), the box's relay and onion service, introductions, the router's port, the family's own name, the guests' port, Box Desktop's API |
+| `crates/keys` | Everywhere | Box and device keys; SPAKE2 for laptop pairing; the secret and the sealed messages for introductions |
 | `crates/proto` | Everywhere | What the apps and connectd say to each other |
-| `crates/link` | The apps | Finding the box (home network, DHT), pairing, the connection and its path |
+| `crates/link` | The apps | Finding the box (home network, introductions), pairing, the connection and its path |
 | `crates/tor` | The box and the apps | Tor through Arti: the box's onion services, the apps' proxy to the box's relay, bridges |
 | `laptop/` | Laptops | The laptop app's core and command line: the browser server on `*.localhost:7480` |
 | `laptop/app` | Laptops | The tray app (Tauri) |
-| `crates/punch` | The box and the apps | The public IPv4 address and port, as DHT nodes see it, given to iroh for punching: asked from another port first, and on Linux from iroh's own if the router changes port numbers. For routers that use a new port for every destination and count up, the ports they just used (`counter.rs`) |
+| `crates/punch` | The box and the apps | The public IPv4 address and port, as public STUN servers see it (`servers.rs`), given to iroh for punching: asked from another port first, and on Linux from iroh's own if the router changes port numbers. For routers that use a new port for every destination and count up, the ports they just used (`counter.rs`). Opening packets with a low TTL, so that the other side's router does not refuse them (`opening.rs`, Linux only) |
 | `crates/meet` | The box and the apps | Small sealed messages through public Nostr servers, for devices and guests' browsers that want to connect |
 | `crates/ffi` | — | The phone app's bindings (later) |
 
@@ -28,7 +28,7 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `devices.rs` | The device list (`devices.json`): pairing codes, laptops' SPAKE2 steps, removing |
 | `link.rs` | The iroh endpoint on the box's port: pairing (`zoomriya/pair/1`), the link (`zoomriya/link/1`), control and web streams to the box's own web servers |
 | `relay.rs` | iroh's relay on 127.0.0.1, letting in the box and paired devices only |
-| `reach.rs`, `net.rs` | The router's port (portmapper), the outside address, double NAT, the box's lasting IPv6 addresses; the DHT record, published for today and tomorrow |
+| `reach.rs`, `net.rs` | The router's port (portmapper), the outside address, double NAT, the box's lasting IPv6 addresses: what devices are told |
 | `away.rs` | Remote access away from home, on or off |
 | `names.rs`, `dns_update.rs` | The family's own name: RFC 2136 updates with a TSIG key, Let's Encrypt through the DNS check, the certificate logs |
 | `guests.rs` | The guests' port (TCP 8443) on the router, checked from outside through Tor; `guests.json` for Photos |
@@ -58,7 +58,7 @@ device and changing the own name ask for the password again
 |---|---|---|
 | `box.key` | The box key | connectd |
 | `devices.json` | Paired devices and their keys | connectd |
-| `record.key` | The secret behind the DHT record | connectd, and every paired device |
+| `meet.key` | The secret for introductions | connectd, and every paired device |
 | `away.json`, `names.json` | Remote access; the own name and its DNS key | connectd |
 | `tor/`, `tor-cache/` | Tor's state (the onion service's key) and cache | connectd |
 | `acme.json`, `certificates.json` | The Let's Encrypt account; the certificates it asked for | connectd |
@@ -74,7 +74,6 @@ device and changing the own name ask for the password again
 | Streams | One control stream (hello, the box's addresses), one stream per web request, named by target (`apps`, `desktop`) |
 | Guest's browser ↔ box | WebRTC data channel `zoomriya-guest`: a request is JSON (`id`, `method`, `path`, `body`); the answer is JSON (`id`, `status`, `type`, `length`), then binary parts |
 | To the box's web servers | Plain HTTP on Unix sockets in `/run/zoomriya-link/` (group `zoomriya-link`) |
-| The DHT record | BEP 44 mutable item; key changes daily from `record.key`; ChaCha20-Poly1305 sealed; at most 8 addresses |
 | Through Tor | iroh's relay protocol over HTTP to `<onion>:80`, through the app's CONNECT proxy, which reaches only that address |
 | On the home network | mDNS `_zoomriya-link._udp.local.`, TXT `key=<box key>` |
 
@@ -83,8 +82,8 @@ device and changing the own name ask for the password again
 | Part | Knows | Does not know |
 |---|---|---|
 | The box | Its devices and their keys | Anything about other homes |
-| A paired device | The box's key, addresses, record secret, onion address | Other devices' keys |
-| The DHT | Sealed records under keys that change daily; questions from the public address, with a new random ID each time | Which box, which family, the addresses |
+| A paired device | The box's key, addresses, meet secret, onion address | Other devices' keys |
+| The STUN servers | A question with nothing in it but a new random ID, from the public address | That it is a ZOOMRIYA Box, which family, any data |
 | The Nostr servers | Sealed messages under topics that change daily, and the addresses they come from: the box's while remote access is on, a device's while it connects | Which family, which device, what is said |
 | Tor relays | That someone reaches an onion service | Who, and what is said (iroh's encryption inside Tor's) |
 | ZOOMRIYA | Nothing | Everything: there is no ZOOMRIYA server |

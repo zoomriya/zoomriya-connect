@@ -27,8 +27,9 @@ XDG_DATA_HOME=test/laptop zoomriya-laptop pair CODE
 
 | Command | Checks | Result so far (one home: IPv4 shared, IPv6 open) |
 |---|---|---|
-| `zoomriya-laptop check-away` | Finds the box's record in the DHT and connects using only its addresses | ✅ |
 | `zoomriya-laptop check-tor` | Connects only through the box's relay over Tor, then watches for the move to a direct path | ✅ 10 to 14 s through Tor, direct 0.5 to 1.5 s later |
+| `zoomriya-laptop check-nostr` | Connects only by an introduction on the public Nostr servers, with STUN: no Tor, no remembered address | ✅ On one computer, over IPv6: 2.2 s, three times of three |
+| `zoomriya-laptop check-address` | This network's public address, by STUN | ✅ 0.2 s at home, 0.3 to 0.4 s on mobile data |
 | `check-tor` from a laptop that is not paired | The relay turns it away | ✅ |
 | `PUT /v1/away {"on": false}`, then `check-tor` | Turned away | ✅ |
 | `zoomriya-laptop run` | The browser at `zoomriya.localhost:7480` | ✅ |
@@ -41,7 +42,6 @@ XDG_DATA_HOME=test/laptop zoomriya-laptop pair CODE
 |---|---|
 | connectd's unit: Tor's folders, `ProcSubset=pid`, 256 MB limit | ✅ No restarts, about 37 MB used |
 | Found over mDNS, paired with the short code | ✅ 4 s |
-| `check-away` | ✅ Reached through the DHT record, 3.4 s |
 | `check-tor`, twice | ✅ 13.3 s and 8.5 s through Tor, direct 1.3 s and 0.8 s later |
 | Both addresses open up to the sign-in page, as a secure context | ✅ Chromium, Firefox, WebKit 26.6 on Linux (not Safari itself) |
 | A launch link used twice, or no cookie | ✅ Refused |
@@ -52,7 +52,6 @@ IPv6), and the box behind a router that had opened no port for it:
 
 | Check | Result |
 |---|---|
-| `check-away`, three times | Record found; no direct connection without the relay: the router lets nothing in |
 | `check-tor`, twice | ✅ 10.7 s and 8.8 s through Tor, direct 1.0 s later both times |
 | From starting the app to the first page | ✅ 12.3 s, already direct; still direct after 15 s |
 | Pages once connected (WebKit) | ✅ Apps' sign-in page 1.1 s, Box Desktop's 1.3 s |
@@ -148,7 +147,26 @@ pretend public server:
 
 The port a counting router uses, found on a real one: right 12 times of 12,
 with 1 to 9 ports named (`cargo test -p zoomriya-punch on_this_network --
---ignored --nocapture`).
+--ignored --nocapture`). The same on 29 December 2026.
+
+### Between two real networks
+
+29 December 2026, between two real networks: a box behind a home router that
+uses a new port for every destination and counts up, and a Linux PC on a
+phone's mobile data, with `check-nostr` (no Tor):
+
+| Case | Before | With opening packets |
+|---|---|---|
+| IPv6 | Direct, 3 of 3, 3.1 to 3.3 s | ✅ Direct, 3 of 3, 3.3 to 3.4 s |
+| IPv4 only | ❌ 0 of 3 | ✅ Direct, 6 of 6, 3.1 to 3.5 s |
+| IPv4 only, roles swapped: the laptop behind the strict router | Not tried | ✅ Direct, 5 of 6 within 13 s, 3.6 to 7.1 s |
+
+Why it failed: the box's first packet reached the mobile network before the PC
+had sent anything. That network answered "port unreachable", and on the way
+back the answer closed the opening in the home's network. Now the first
+packets end after 5 routers (`crates/punch/src/opening.rs`), and full ones
+follow once the other side has sent. Close the laptop app before such a test:
+it has the same identity, and the box keeps to its connection.
 
 ## Guests' browsers
 
@@ -171,6 +189,7 @@ with 1 to 9 ports named (`cargo test -p zoomriya-punch on_this_network --
 | The family's own name end to end | A real domain, its DNS server's TSIG key, Let's Encrypt |
 | The guest port from outside | A router that opens it |
 | A laptop away from home on a network that blocks Tor | The new app on the laptop, the new connectd on the box |
+| Introductions in daily use: a few days, a Mac, a guest link | The new laptop app |
 | A guest's browser between two real networks | A phone on mobile data |
 
 ## Finding the public IPv4 address

@@ -17,7 +17,7 @@ ZOOMRIYA server to trust, break into, or switch off.
 | A stranger uses the box's relay | The relay lets in only the box and paired devices, each proving its key |
 | Someone on the path reads or changes traffic | iroh's QUIC with TLS 1.3, keyed to both ends' keys, pinned at pairing |
 | Tor relays watch | They see an onion service in use; inside Tor's encryption is iroh's |
-| Someone reads the DHT | Records are sealed (ChaCha20-Poly1305) and signed with keys that change daily; without the record secret they cannot be found or read, nor linked to a box |
+| A STUN server lies about the public address | Eight servers of eight companies are asked, and most must agree; an address alone lets nobody in |
 | A pairing code is overheard or guessed | Phone codes are long secrets in a QR code, shown on the box; laptop codes are short but never sent (SPAKE2), give three tries, and expire in ten minutes |
 | A device is lost | An admin removes it in Box Desktop; it is cut off at once |
 | Away access is not wanted | Box Desktop › Remote access › off: home network only, at once |
@@ -37,7 +37,7 @@ ZOOMRIYA server to trust, break into, or switch off.
 | Box key (Ed25519) | The box | Never; devices pin its public half |
 | Device's link key (Ed25519) | The device | Never |
 | Device key (P-256) | The device; the keychain or secure hardware later | Never; it vouches for the link key at pairing |
-| Record secret | The box and paired devices | Given at pairing, inside the encrypted pairing connection |
+| Meet secret | The box and paired devices | Given at pairing, inside the encrypted pairing connection |
 | Guest key (X25519) | The box | Never; guest links carry its public half |
 | Onion service key | The box (`tor/`) | Never |
 | Own name's DNS key (TSIG) | The box (`names.json`, connectd only) | Never; Box Desktop never shows it again |

@@ -2,8 +2,8 @@
 //! punch a direct path through both routers.
 //!
 //! iroh usually learns it from its relay, over UDP. The box's relay is behind
-//! Tor, which carries only TCP, so here nodes of the BitTorrent DHT tell it:
-//! each answer holds the address the question came from (BEP 42).
+//! Tor, which carries only TCP, so here public STUN servers tell it ([`STUN`]):
+//! each answer holds the address the question came from (RFC 8489).
 //!
 //! | Way | Where | Finds the address when |
 //! |---|---|---|
@@ -19,7 +19,9 @@
 mod ask;
 mod beside;
 pub mod counter;
+pub mod opening;
 pub mod own;
+mod servers;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod share;
 
@@ -34,20 +36,9 @@ use tokio::sync::watch;
 use tracing::{debug, info};
 use zoomriya_proto::addrs::is_public;
 
-/// Where to start in the DHT: the nodes its clients commonly start from.
-const START: [&str; 4] = [
-    "router.bittorrent.com:6881",
-    "dht.transmissionbt.com:6881",
-    "dht.libtorrent.org:25401",
-    "relay.pkarr.org:6881",
-];
-/// Nodes asked at once.
-const AT_ONCE: usize = 8;
-/// Rounds of questions in one look.
-const ROUNDS: usize = 5;
-/// Answers that settle it.
-const ENOUGH: usize = 5;
-/// Fewer answers than this settle nothing: a single node could lie.
+pub use servers::STUN;
+
+/// Fewer answers than this settle nothing: a single server could lie.
 const LEAST: usize = 3;
 /// A connection at home is up before this, and then nobody is asked.
 const GRACE: Duration = Duration::from_millis(1500);
@@ -82,6 +73,33 @@ impl Seen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocketLost;
 
+/// This network's public IPv4 address, whatever port the router uses.
+pub async fn outside() -> Option<Ipv4Addr> {
+    let votes = Looker::default().ask(Way::Beside).await.ok()?;
+    most_seen(&votes)
+}
+
+/// How the internet sees a new port of this machine, and how many answered.
+/// For checks by hand: whether the port is the same for every destination,
+/// not which one iroh's own gets.
+pub async fn check() -> (usize, Option<Seen>) {
+    let votes = Looker::default().ask(Way::Beside).await.unwrap_or_default();
+    (votes.len(), judge_a_round(&votes))
+}
+
+/// Judges the port that got the most answers, on its own.
+fn judge_a_round(votes: &[(SocketAddrV4, u16)]) -> Option<Seen> {
+    let from = |port| {
+        votes
+            .iter()
+            .filter(|(_, f)| *f == port)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let best = votes.iter().map(|(_, f)| from(*f)).max_by_key(Vec::len)?;
+    judge(&best, best.first()?.1)
+}
+
 /// Keeps `ep`'s public IPv4 address known to iroh while `wanted` says so.
 /// Reports it in `seen`. Runs until `state`'s sender is gone or `ep` closes.
 pub async fn keep<T>(
@@ -90,7 +108,7 @@ pub async fn keep<T>(
     wanted: impl Fn(&T) -> bool,
     seen: watch::Sender<Option<Seen>>,
 ) -> Result<(), SocketLost> {
-    let mut looker = Looker::new(START.iter().map(|s| (*s).to_owned()).collect());
+    let mut looker = Looker::default();
     let mut told: Option<SocketAddrV4> = None;
     let mut addrs = ep.watch_addr();
     loop {
@@ -163,7 +181,7 @@ fn ipv4_port(ep: &Endpoint) -> Option<u16> {
         .map(SocketAddr::port)
 }
 
-/// Each: the address a node saw, and the port it was asked from.
+/// Each: the address a server saw, and the port it was asked from.
 type Votes = Vec<(SocketAddrV4, u16)>;
 
 /// The port questions leave from.
@@ -184,32 +202,23 @@ struct Found {
     shared: bool,
 }
 
-/// Asks the DHT, and remembers who answered.
-#[derive(Debug)]
+/// Asks, and remembers who answered.
+#[derive(Debug, Default)]
 struct Looker {
-    start: Vec<String>,
-    /// Nodes that answered lately.
+    /// Those that answered lately.
     good: VecDeque<SocketAddrV4>,
-    /// Test nodes are on this machine.
-    any_addr: bool,
+    /// Test servers, on this machine.
+    test: Vec<String>,
 }
 
 impl Looker {
-    fn new(start: Vec<String>) -> Self {
-        Self {
-            start,
-            good: VecDeque::new(),
-            any_addr: false,
-        }
-    }
-
     /// Sends a question from iroh's port, so the router keeps it open. The
     /// answer goes to iroh, which drops it.
     fn touch(&mut self, port: u16) {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if let Some(node) = self.good.pop_front() {
-            self.good.push_back(node);
-            if let Err(e) = share::touch(port, node) {
+        if let Some(server) = self.good.pop_front() {
+            self.good.push_back(server);
+            if let Err(e) = share::touch(port, server) {
                 debug!("keeping the port open: {e:#}");
             }
         }
@@ -232,88 +241,58 @@ impl Looker {
         } else {
             found
         };
-        debug!(
-            answers = votes.len(),
-            ?found,
-            "asked the DHT for our address"
-        );
+        debug!(answers = votes.len(), ?found, "asked for our address");
         Ok(found)
     }
 
-    /// Asks until enough nodes agree.
+    /// Asks every server once.
     async fn ask(&mut self, way: Way) -> Result<Votes, SocketLost> {
-        let mut todo: VecDeque<SocketAddrV4> = std::mem::take(&mut self.good);
-        for host in &self.start {
-            if let Ok(found) = tokio::net::lookup_host(host).await {
-                todo.extend(found.filter_map(|a| match a {
-                    SocketAddr::V4(a) => Some(a),
-                    SocketAddr::V6(_) => None,
-                }));
+        let servers = if self.test.is_empty() {
+            servers::known().await
+        } else {
+            servers::look_up(&self.test).await
+        };
+        self.good.clear();
+        let got = match way {
+            Way::Beside => beside::round(&servers).await,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Way::Share(port) => {
+                let r = share::round(port, &servers).await;
+                if share::lost(port).await {
+                    return Err(SocketLost);
+                }
+                r.map(|a| (a, port))
             }
-        }
-        let mut asked = HashSet::new();
-        // Each round of `beside` asks from a port of its own, so its
-        // answers are turned into iroh's address before they are counted.
+        };
+        let (answers, asked_from) = match got {
+            Ok(a) => a,
+            Err(e) => {
+                debug!("asking for our address: {e:#}");
+                return Ok(Vec::new());
+            }
+        };
         let mut votes = Vec::new();
-        for _ in 0..ROUNDS {
-            let mut nodes = Vec::new();
-            while nodes.len() < AT_ONCE
-                && let Some(n) = todo.pop_front()
-            {
-                // Nodes name other nodes: never let one point us at the home
-                // network. One question per machine, so none votes twice.
-                let fine = self.any_addr || is_public(IpAddr::V4(*n.ip()));
-                if fine && n.port() != 0 && asked.insert(self.voter(n)) {
-                    nodes.push(n);
-                }
-            }
-            if nodes.is_empty() {
-                break;
-            }
-            let asked = match way {
-                Way::Beside => beside::round(&nodes).await,
-                #[cfg(any(target_os = "linux", target_os = "android"))]
-                Way::Share(port) => {
-                    let r = share::round(port, &nodes).await;
-                    if share::lost(port).await {
-                        return Err(SocketLost);
-                    }
-                    r.map(|a| (a, port))
-                }
-            };
-            let (answers, asked_from) = match asked {
-                Ok(a) => a,
-                Err(e) => {
-                    debug!("asking the DHT: {e:#}");
-                    break;
-                }
-            };
-            for (node, a) in answers {
-                todo.extend(a.nodes);
-                if let Some(s) = a.seen
-                    && (self.any_addr || is_public(IpAddr::V4(*s.ip())))
-                {
-                    votes.push((s, asked_from));
-                    self.good.push_back(node);
-                }
-            }
-            if votes.len() >= ENOUGH {
-                break;
+        for (server, seen) in answers {
+            if !self.test.is_empty() || is_public(IpAddr::V4(*seen.ip())) {
+                votes.push((seen, asked_from));
+                self.good.push_back(server);
             }
         }
         Ok(votes)
     }
-
-    fn voter(&self, n: SocketAddrV4) -> SocketAddrV4 {
-        if self.any_addr {
-            n
-        } else {
-            SocketAddrV4::new(*n.ip(), 0)
-        }
-    }
 }
 
-/// What nodes saw of a question from `asked_from`, turned into what they
+/// The IPv4 address most saw, if enough answered.
+fn most_seen(votes: &[(SocketAddrV4, u16)]) -> Option<Ipv4Addr> {
+    let mut ips = HashMap::<Ipv4Addr, usize>::new();
+    for (s, _) in votes {
+        *ips.entry(*s.ip()).or_default() += 1;
+    }
+    let (ip, n) = ips.into_iter().max_by_key(|(_, n)| *n)?;
+    (votes.len() >= LEAST && n * 2 > votes.len()).then_some(ip)
+}
+
+/// What servers saw of a question from `asked_from`, turned into what they
 /// would see of iroh's `port`. Only the same when it was iroh's port, or when
 /// the router keeps port numbers.
 fn moved(seen: Seen, asked_from: u16, port: u16) -> Option<Seen> {
@@ -325,7 +304,7 @@ fn moved(seen: Seen, asked_from: u16, port: u16) -> Option<Seen> {
     }
 }
 
-/// What most nodes agree on. Each vote: the address a node saw, and the port
+/// What most agree on. Each vote: the address a server saw, and the port
 /// it was asked from.
 fn judge(votes: &[(SocketAddrV4, u16)], port: u16) -> Option<Seen> {
     if votes.len() < LEAST {
@@ -334,22 +313,20 @@ fn judge(votes: &[(SocketAddrV4, u16)], port: u16) -> Option<Seen> {
     let most = |n: usize| n * 2 > votes.len();
     let mut at = HashMap::<SocketAddrV4, usize>::new();
     let mut ips = HashMap::<Ipv4Addr, HashSet<(u16, u16)>>::new();
-    let mut from_ip = HashMap::<Ipv4Addr, usize>::new();
     for (s, from) in votes {
         if let Some(Seen::At(a)) = moved(Seen::At(*s), *from, port) {
             *at.entry(a).or_default() += 1;
         }
         ips.entry(*s.ip()).or_default().insert((s.port(), *from));
-        *from_ip.entry(*s.ip()).or_default() += 1;
     }
     if let Some((a, _)) = at.iter().find(|(_, n)| most(**n)) {
         return Some(Seen::At(*a));
     }
-    let (ip, _) = from_ip.iter().find(|(_, n)| most(**n))?;
+    let ip = most_seen(votes)?;
     // One address, but more ports than we asked from: strict.
-    let ports = ips.get(ip)?;
+    let ports = ips.get(&ip)?;
     let sources: HashSet<u16> = ports.iter().map(|(_, from)| *from).collect();
-    (ports.len() > sources.len()).then_some(Seen::Strict(*ip))
+    (ports.len() > sources.len()).then_some(Seen::Strict(ip))
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@
 //! | Try | Addresses |
 //! |---|---|
 //! | Remembered | From pairing, the box's welcome, earlier lookups; and the box's relay through Tor, if it has one |
-//! | Looked up | The home network (mDNS) and the box's record in the DHT |
+//! | Looked up | The home network (mDNS) |
 //! | Introduced | Both sides tell each other their addresses in sealed messages on public servers ([`zoomriya_keys::meet`]), and punch. No Tor needed |
 //!
 //! Through the relay, iroh punches a direct path and moves to it without
@@ -16,7 +16,7 @@
 //! is found while no direct path is up ([`zoomriya_punch`]).
 
 use std::{
-    net::SocketAddr,
+    net::{SocketAddr, SocketAddrV4},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -29,15 +29,15 @@ use iroh::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing::{debug, info, warn};
 
-use crate::{Relay, connect_through, dht::Dht, find};
+use crate::{Relay, connect_through, find};
 use zoomriya_keys::{
     PublicKey,
     meet::{Answer, Offer, new_topic},
-    record::{MAX_ADDRS as MOST_TOLD, RecordSecret, day},
+    secret::{MAX_ADDRS as MOST_TOLD, MeetSecret, day},
 };
 use zoomriya_proto::addrs::is_public;
 use zoomriya_proto::link::{FromBox, LINK_ALPN, MAX_LINE, STREAM_CONTROL, STREAM_WEB, ToBox};
-use zoomriya_punch::{Seen, counter::Counter};
+use zoomriya_punch::{Seen, counter::Counter, opening};
 
 /// The link's protocol version.
 const VERSION: u32 = 1;
@@ -59,6 +59,8 @@ const AT_HOME: Duration = Duration::from_millis(1500);
 const OWN_ADDRESS: Duration = Duration::from_secs(6);
 /// How often the offer is repeated until the connection is up.
 const OFFER_AGAIN: Duration = Duration::from_secs(4);
+/// How long the box gets to hear which ports this device's router uses.
+const TOLD: Duration = Duration::from_millis(1200);
 /// How long to go on offering.
 const INTRODUCED: Duration = Duration::from_secs(60);
 
@@ -119,9 +121,8 @@ pub struct Client {
     addrs: Arc<Mutex<Vec<SocketAddr>>>,
     conn: tokio::sync::Mutex<Option<Connection>>,
     on_addrs: OnAddrs,
-    record: Option<RecordSecret>,
+    meet_secret: Option<MeetSecret>,
     relay: Option<Relay>,
-    dht: tokio::sync::OnceCell<Dht>,
     path: tokio::sync::watch::Sender<Path>,
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     punching: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -155,14 +156,14 @@ fn merge(into: &mut Vec<SocketAddr>, new: &[SocketAddr]) -> bool {
 impl Client {
     /// A client for the box at `box_key`, known at `addrs`. `ep` uses the
     /// device's link key.
-    /// `record`: the secret behind the box's DHT record, from pairing.
+    /// `meet_secret`: the secret for introductions, from pairing.
     /// `relay`: the box's relay through Tor, if `ep` reaches it
     /// ([`crate::endpoint_via`]).
     pub fn new(
         ep: Endpoint,
         box_key: PublicKey,
         addrs: Vec<SocketAddr>,
-        record: Option<RecordSecret>,
+        meet_secret: Option<MeetSecret>,
         relay: Option<Relay>,
         on_addrs: OnAddrs,
     ) -> Self {
@@ -172,9 +173,8 @@ impl Client {
             addrs: Arc::new(Mutex::new(addrs)),
             conn: tokio::sync::Mutex::new(None),
             on_addrs,
-            record,
+            meet_secret,
             relay,
-            dht: tokio::sync::OnceCell::new(),
             path: tokio::sync::watch::Sender::new(Path::Down),
             keeper: Mutex::new(None),
             punching: Mutex::new(None),
@@ -235,9 +235,14 @@ impl Client {
         }
         // Both sides learn each other's addresses through the relay or the
         // public servers; without either there is nobody to tell.
-        if self.relay.is_none() && (self.record.is_none() || self.servers.is_empty()) {
+        if self.relay.is_none() && (self.meet_secret.is_none() || self.servers.is_empty()) {
             return;
         }
+        self.find_address();
+    }
+
+    /// Finds this network's public IPv4 address while no direct path is up.
+    fn find_address(&self) {
         let finding = zoomriya_punch::keep(
             self.ep.clone(),
             self.path.subscribe(),
@@ -256,6 +261,23 @@ impl Client {
         }
     }
 
+    /// Reaches the box only by an introduction on the public servers: no Tor,
+    /// no home network, no remembered address. Where it was
+    /// reached, and how the internet sees this network.
+    pub async fn check_introduced(&self) -> (Result<String>, Option<Seen>) {
+        self.find_address();
+        let reached = self.introduced().await.map(|conn| {
+            let at = conn
+                .paths()
+                .iter()
+                .find(|p| p.is_selected())
+                .map(|p| format!("{:?}", p.remote_addr()));
+            conn.close(0u32.into(), b"bye");
+            at.unwrap_or_default()
+        });
+        (reached, *self.seen.borrow())
+    }
+
     /// Follows `conn`'s paths into [`Self::path`] until it closes.
     fn watch_path(&self, conn: Connection) {
         let path = self.path.clone();
@@ -271,31 +293,6 @@ impl Client {
             }
             path.send_replace(Path::Down);
         });
-    }
-
-    /// The box's addresses from its record in the DHT, if it has one.
-    async fn look_in_dht(&self) -> Vec<SocketAddr> {
-        let Some(secret) = &self.record else {
-            return Vec::new();
-        };
-        let dht = match self.dht.get_or_try_init(|| async { Dht::start() }).await {
-            Ok(d) => d,
-            Err(e) => {
-                debug!("DHT: {e:#}");
-                return Vec::new();
-            }
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        match dht.lookup(secret, now).await {
-            Some((addrs, at)) => {
-                debug!(?addrs, at, "the box's record");
-                addrs
-            }
-            None => Vec::new(),
-        }
     }
 
     /// Closes the connection and the endpoint, telling the box.
@@ -359,9 +356,7 @@ impl Client {
             .context("the box could not be reached")?
         };
         let looked_up = async {
-            let (home, away) = tokio::join!(find::the_box(&self.box_key, LOOK), self.look_in_dht());
-            let mut found = home.unwrap_or_default();
-            found.extend(away);
+            let mut found = find::the_box(&self.box_key, LOOK).await.unwrap_or_default();
             found.retain(|a| !known.contains(a));
             anyhow::ensure!(!found.is_empty(), "the box could not be found");
             debug!(?found, "the box is somewhere new");
@@ -384,7 +379,10 @@ impl Client {
     /// Tells the box where this device is through the public servers, and
     /// connects once it answers: by then it is punching from its side.
     async fn introduced(&self) -> Result<Connection> {
-        let secret = self.record.as_ref().context("paired without a record")?;
+        let secret = self
+            .meet_secret
+            .as_ref()
+            .context("paired without the secret for introductions")?;
         anyhow::ensure!(!self.servers.is_empty(), "no public servers");
         tokio::time::sleep(AT_HOME).await;
 
@@ -439,7 +437,7 @@ impl Client {
                 r = guess.changed() => { r?; self.offer(secret, &answer_at, &guessed, &out)?; }
                 Some(m) = got.recv(), if trying.is_none() => {
                     let Ok(answer) = Answer::open(&m, secret, &answer_at) else { continue };
-                    debug!(addrs = ?answer.addrs, "the box answered on a public server");
+                    debug!(addrs = ?answer.addrs, guessed = ?answer.guessed, "the box answered on a public server");
                     if answer.addrs.is_empty() && answer.guessed.is_empty() {
                         continue;
                     }
@@ -473,7 +471,7 @@ impl Client {
         answer: Answer,
         guessed: tokio::sync::watch::Sender<Vec<SocketAddr>>,
     ) -> Result<Connection> {
-        // The box's own punched address: its record's port is a guess, while
+        // The box's own punched address: another's port is a guess, while
         // nothing says its router opened it.
         let v4 = answer.addrs.iter().rev().find_map(|a| match a {
             SocketAddr::V4(a) => Some(*a),
@@ -489,8 +487,22 @@ impl Client {
         let strict = matches!(*self.seen.borrow(), Some(Seen::Strict(_)));
         match v4 {
             Some(v4) if strict => {
-                let ports = self.counter.around(v4, start).await;
-                guessed.send_replace(ports.into_iter().map(SocketAddr::V4).collect());
+                let tell = |ports: Vec<SocketAddrV4>| {
+                    guessed.send_replace(ports.into_iter().map(SocketAddr::V4).collect());
+                };
+                // Only opens this router, until the box has heard which port
+                // that took and opened its own ([`opening`]).
+                let open = || {
+                    opening::open(&self.ep, &[v4]);
+                };
+                let ports = self.counter.around(v4, open).await;
+                if ports.is_empty() {
+                    tell(self.counter.around(v4, start).await);
+                } else {
+                    tell(ports);
+                    opening::keep_open(self.ep.clone(), vec![v4], TOLD).await;
+                    start();
+                }
             }
             _ => start(),
         }
@@ -501,7 +513,7 @@ impl Client {
     /// Leaves an offer with every address the box could send to.
     fn offer(
         &self,
-        secret: &RecordSecret,
+        secret: &MeetSecret,
         answer_at: &str,
         guessed: &tokio::sync::watch::Sender<Vec<SocketAddr>>,
         out: &tokio::sync::broadcast::Sender<String>,

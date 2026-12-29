@@ -27,5 +27,5 @@ In scope: everything in this repository: connectd on the box, the ZOOMRIYA Conne
 and the link the phone app will use. There is no ZOOMRIYA server.
 
 Please do not test against other people's boxes, run denial-of-service tests
-against the Tor network or the DHT, or access data that is not yours. Use your
+against the Tor network or the public servers, or access data that is not yours. Use your
 own box.

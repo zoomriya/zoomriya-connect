@@ -9,7 +9,7 @@
 //! | Step | What |
 //! |---|---|
 //! | 1 | The device leaves a sealed, signed offer with its addresses ([`zoomriya_keys::meet`]) |
-//! | 2 | The box checks its device list, and sends to those addresses: its router now lets the device's packets in |
+//! | 2 | The box checks its device list, and opens its router for those addresses ([`zoomriya_punch::opening`]): the device's packets now get in |
 //! | 3 | It answers with its own addresses, and the device connects as always, its link key checked |
 //!
 //! Behind a strict router that counts up, the box also says which ports that
@@ -21,7 +21,7 @@
 
 use std::{
     collections::{HashSet, VecDeque},
-    net::SocketAddr,
+    net::{SocketAddr, SocketAddrV4},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -33,10 +33,10 @@ use tracing::{debug, info, warn};
 use zoomriya_keys::{
     PublicKey,
     meet::{Answer, Offer},
-    record::{MAX_ADDRS, day},
+    secret::{MAX_ADDRS, day},
 };
 use zoomriya_proto::addrs::is_public;
-use zoomriya_punch::{Seen, counter::Counter};
+use zoomriya_punch::{Seen, counter::Counter, opening};
 
 use crate::daemon::Ctx;
 
@@ -50,6 +50,9 @@ const PER_MINUTE: usize = 40;
 const REMEMBERED: usize = 2048;
 /// How long the box sends towards a device.
 const KNOCK: Duration = Duration::from_secs(12);
+/// When it starts to send all the way over IPv4: by then the device has sent
+/// too, and its router lets the box's packets in ([`opening`]).
+const ALL_THE_WAY: Duration = Duration::from_secs(3);
 /// No device accepts this: the packets only open the box's router.
 const KNOCK_ALPN: &[u8] = b"zoomriya/knock/1";
 
@@ -91,7 +94,7 @@ pub async fn keep(ctx: Arc<Ctx>) {
     loop {
         let mut wanted = guests.borrow_and_update().clone();
         if ctx.away.on() && !ctx.devices.all().is_empty() {
-            wanted.extend(three_days(|d| ctx.record.meet_topic(d)));
+            wanted.extend(three_days(|d| ctx.meet_secret.meet_topic(d)));
         }
         let any = !wanted.is_empty();
         topics.send_if_modified(|t| {
@@ -154,7 +157,7 @@ pub async fn devices(ctx: Arc<Ctx>, ep: Endpoint) {
         if !gate.new_offer(&sealed) {
             continue;
         }
-        let Ok(offer) = Offer::open(&sealed, &ctx.record, &ctx.box_key.public()) else {
+        let Ok(offer) = Offer::open(&sealed, &ctx.meet_secret, &ctx.box_key.public()) else {
             continue;
         };
         let Some(device) = ctx.devices.by_link(&offer.device) else {
@@ -192,26 +195,51 @@ async fn answer(ctx: &Ctx, ep: &Endpoint, counter: &Counter, offer: Offer) -> Re
         SocketAddr::V4(a) => Some(*a),
         SocketAddr::V6(_) => None,
     });
+    // Naming its ports, the device has opened its router for the box: nothing
+    // the box sends there is unwanted.
+    let expected = !offer.guessed.is_empty();
     to.extend(offer.guessed.into_iter().filter(|a| is_public(a.ip())));
+    let (short, rest) = by_version(&to);
     let mut knocking = tokio::task::JoinSet::new();
-    let mut start = || {
-        if !to.is_empty() {
-            knocking.spawn(knock(ep.clone(), offer.device, std::mem::take(&mut to)));
-        }
-    };
     let strict = matches!(*ctx.seen.borrow(), Some(Seen::Strict(_)));
-    let guessed = match v4 {
-        Some(v4) if strict => counter.around(v4, start).await,
+    let mut opened = false;
+    let mut ports = match v4 {
+        Some(v4) if strict => {
+            let open = || opened = opening::open(ep, &short);
+            counter.around(v4, open).await
+        }
         _ => {
-            start();
+            opened = opening::open(ep, &short);
             Vec::new()
         }
     };
+    if opened && !expected && !(strict && ports.is_empty()) {
+        if !rest.is_empty() {
+            knocking.spawn(knock(ep.clone(), offer.device, rest));
+        }
+        knocking.spawn(opening::keep_open(ep.clone(), short, KNOCK));
+        let ep = ep.clone();
+        knocking.spawn(async move {
+            tokio::time::sleep(ALL_THE_WAY).await;
+            knock(ep, offer.device, to).await;
+        });
+    } else if !to.is_empty() {
+        // The device expects it, opening is not possible here, or our
+        // provider's router is further away than the opening packets go: all
+        // the way at once.
+        let start = || {
+            knocking.spawn(knock(ep.clone(), offer.device, to));
+        };
+        match v4 {
+            Some(v4) if strict && ports.is_empty() => ports = counter.around(v4, start).await,
+            _ => start(),
+        }
+    }
     let sealed = Answer {
         addrs: ours(ctx, ep),
-        guessed: guessed.into_iter().map(SocketAddr::V4).collect(),
+        guessed: ports.into_iter().map(SocketAddr::V4).collect(),
     }
-    .seal(&ctx.record, &offer.answer)?;
+    .seal(&ctx.meet_secret, &offer.answer)?;
     let _ = ctx
         .meet
         .out
@@ -220,13 +248,27 @@ async fn answer(ctx: &Ctx, ep: &Endpoint, counter: &Counter, offer: Offer) -> Re
     Ok(())
 }
 
+/// The IPv4 addresses, and the others.
+fn by_version(addrs: &[SocketAddr]) -> (Vec<SocketAddrV4>, Vec<SocketAddr>) {
+    let mut v4 = Vec::new();
+    let mut rest = Vec::new();
+    for a in addrs {
+        match a {
+            SocketAddr::V4(a) => v4.push(*a),
+            SocketAddr::V6(_) => rest.push(*a),
+        }
+    }
+    (v4, rest)
+}
+
 fn public(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     addrs.retain(|a| is_public(a.ip()));
     addrs.truncate(MAX_ADDRS);
     addrs
 }
 
-/// Where the box is now: what its record says, and what iroh knows.
+/// Where the box is now: its addresses that work from outside, and what
+/// iroh knows.
 fn ours(ctx: &Ctx, ep: &Endpoint) -> Vec<SocketAddr> {
     let mut all = ctx
         .reach

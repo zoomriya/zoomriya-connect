@@ -19,13 +19,13 @@ use std::{
 
 use tracing::debug;
 
-use crate::{beside, own};
+use crate::{beside, servers};
 
 /// Most ports named. More in between: the router picks at random, or the
 /// home is too busy to tell.
 pub const MOST: u16 = 24;
-/// Nodes asked, each time.
-const NODES: usize = 4;
+/// Servers asked, each time.
+const ASKED: usize = 4;
 /// Between the first questions and sending: they pass the router in order.
 const ORDER: Duration = Duration::from_millis(30);
 /// How long the first packets to the other side take to leave.
@@ -44,7 +44,7 @@ struct Sent {
 /// Finds the ports, and remembers them while the router does.
 #[derive(Debug, Default)]
 pub struct Counter {
-    nodes: tokio::sync::Mutex<Vec<SocketAddrV4>>,
+    servers: tokio::sync::Mutex<Vec<SocketAddrV4>>,
     sent: Mutex<HashMap<SocketAddrV4, Sent>>,
 }
 
@@ -59,28 +59,28 @@ impl Counter {
             return ports;
         }
         // One at a time: two at once would count each other's ports.
-        let mut nodes = self.nodes.lock().await;
-        if nodes.len() < NODES {
-            *nodes = answering(own::start_nodes().await).await;
+        let mut servers = self.servers.lock().await;
+        if servers.len() < ASKED {
+            *servers = answering().await;
         }
-        let ask: Vec<_> = nodes.iter().copied().take(NODES).collect();
+        let ask: Vec<_> = servers.iter().copied().take(ASKED).collect();
         let (before, after) = tokio::join!(beside::round(&ask), async {
             tokio::time::sleep(ORDER).await;
             send();
             tokio::time::sleep(LEAVE).await;
             beside::round(&ask).await
         });
-        let seen = |r: anyhow::Result<(Vec<(SocketAddrV4, crate::ask::Answer)>, u16)>| {
-            r.map(|(a, _)| a.into_iter().filter_map(|(_, a)| a.seen).collect())
+        let seen = |r: anyhow::Result<(beside::Answers, u16)>| {
+            r.map(|(a, _)| a.into_iter().map(|(_, seen)| seen).collect())
                 .unwrap_or_default()
         };
         let (before, after): (Vec<_>, Vec<_>) = (seen(before), seen(after));
         let mut ports = between(&before, &after);
         if ports.is_empty() {
-            // Nodes that are gone or say something else: looked up again.
-            nodes.clear();
+            // Servers that are gone or say something else: looked up again.
+            servers.clear();
         }
-        drop(nodes);
+        drop(servers);
         debug!(
             ?before,
             ?after,
@@ -116,31 +116,14 @@ impl Counter {
     }
 }
 
-/// The nodes that answer, of `start` and those they name.
-async fn answering(start: Vec<SocketAddrV4>) -> Vec<SocketAddrV4> {
-    let mut good = Vec::new();
-    let mut ask = start;
-    for _ in 0..2 {
-        let Ok((answers, _)) = beside::round(&ask).await else {
-            break;
-        };
-        ask.clear();
-        for (node, a) in answers {
-            if a.seen.is_some() {
-                good.push(node);
-            }
-            ask.extend(
-                a.nodes
-                    .into_iter()
-                    .filter(|n| n.port() != 0 && zoomriya_proto::addrs::is_public((*n.ip()).into()))
-                    .take(NODES),
-            );
-        }
-        if good.len() >= NODES {
-            break;
-        }
-    }
-    good
+/// The STUN servers that answer.
+async fn answering() -> Vec<SocketAddrV4> {
+    let known = servers::known().await;
+    let answers = beside::round(&known).await;
+    answers.map_or_else(
+        |_| Vec::new(),
+        |(a, _)| a.into_iter().map(|(server, _)| server).collect(),
+    )
 }
 
 /// The addresses after the last one `before` and before the first one
@@ -195,17 +178,17 @@ mod tests {
         assert!(between(&seen(&[5001]), &other).is_empty());
     }
 
-    /// By hand, behind a strict router that counts up: the port another node
+    /// By hand, behind a strict router that counts up: the port another server
     /// then sees must be among those found.
     #[tokio::test]
-    #[ignore = "asks real DHT nodes"]
+    #[ignore = "asks real STUN servers"]
     async fn on_this_network() {
-        let nodes = answering(own::start_nodes().await).await;
-        let to = *nodes.last().expect("a node");
+        let servers = answering().await;
+        let to = *servers.last().expect("a server");
         let (mut right, mut found) = (0, Vec::new());
         for _ in 0..12 {
             let counter = Counter::default();
-            *counter.nodes.lock().await = nodes[..NODES.min(nodes.len())].to_vec();
+            *counter.servers.lock().await = servers[..ASKED.min(servers.len())].to_vec();
             let mut theirs = None;
             let ports = counter
                 .around(to, || {
@@ -213,7 +196,7 @@ mod tests {
                 })
                 .await;
             let (answers, _) = theirs.expect("sent").await.expect("ends").expect("asks");
-            let Some(saw) = answers.first().and_then(|(_, a)| a.seen) else {
+            let Some(saw) = answers.first().map(|(_, seen)| *seen) else {
                 continue;
             };
             right += usize::from(ports.contains(&saw));

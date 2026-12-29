@@ -21,7 +21,7 @@ photos, away from home. There is no ZOOMRIYA server anywhere in it.
 | 3 | The phone scans it on the home network | The laptop app finds the box on the home network and asks for the code |
 | 4 | The phone proves it holds the code's secret | The laptop proves it knows the code without sending it (SPAKE2); three tries |
 | 5 | The box adds the device to **its own list**, with the device's keys | The same |
-| 6 | The box gives the app what it needs from away: its addresses, the secret behind its record in the DHT, its onion address | The same |
+| 6 | The box gives the app what it needs from away: its addresses, the secret for introductions, its onion address | The same |
 
 No internet is needed, no account is made, and nothing is sent to ZOOMRIYA.
 
@@ -32,7 +32,7 @@ The app tries every way at once; the first to answer carries the data.
 | Way | What it is | When it works |
 |---|---|---|
 | Remembered addresses | Where the box was last time | Most days, when nothing changed |
-| The box's record in the DHT | The box publishes its addresses, sealed and signed, in the BitTorrent DHT; only paired devices can find and read it | When the home's address changed |
+| An introduction | The app and the box tell each other their addresses in sealed messages on public Nostr servers, then send to each other at once | When the home's address changed, and through most routers |
 | Direct over IPv6 | The box's own lasting IPv6 address | Homes and networks with IPv6 |
 | A port the router opened | The box asks the router itself (UPnP, NAT-PMP, PCP) | Homes with their own IPv4 address |
 | The box's own relay, through Tor | The box runs an iroh relay behind a Tor onion service | Always, from anywhere: the last resort |
@@ -64,7 +64,7 @@ wins:
 
 | Way | Needs |
 |---|---|
-| The box's addresses, remembered or from its sealed record in the DHT | A way in that is already open: an opened port, or IPv6 |
+| The box's remembered addresses | A way in that is already open: an opened port, or IPv6 |
 | An introduction: both sides tell each other their addresses in sealed messages on public Nostr servers, and send to each other at once | A network that lets web traffic and UDP through |
 | The box's relay through Tor | A network that lets Tor through |
 

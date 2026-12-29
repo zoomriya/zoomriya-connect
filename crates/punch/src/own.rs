@@ -3,7 +3,7 @@
 //! guests' (connectd's `webrtc.rs`).
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr, SocketAddrV4},
     time::Instant,
 };
@@ -12,23 +12,24 @@ use tracing::debug;
 use zoomriya_proto::addrs::is_public;
 
 use crate::{
-    AT_ONCE, ENOUGH, KEEP_OPEN, LEAST, LOOK_AGAIN, RETRY, ROUNDS, START, Seen,
+    KEEP_OPEN, LEAST, LOOK_AGAIN, RETRY, Seen,
     ask::{Question, WAIT},
     judge,
 };
 
+/// Whom to ask: looked up once by name, then given to [`Own::new`].
+pub use crate::servers::known;
+
 /// Asks for one socket. Does no reading or writing itself.
 #[derive(Default)]
 pub struct Own {
-    start: Vec<SocketAddrV4>,
-    todo: VecDeque<SocketAddrV4>,
-    asked: HashSet<IpAddr>,
+    servers: Vec<SocketAddrV4>,
     open: HashMap<SocketAddrV4, Question>,
+    /// Those that answered in the last look.
     good: VecDeque<SocketAddrV4>,
     votes: Vec<(SocketAddrV4, u16)>,
-    rounds: usize,
     looking: bool,
-    round_ends: Option<Instant>,
+    look_ends: Option<Instant>,
     next_look: Option<Instant>,
     next_touch: Option<Instant>,
     seen: Option<Seen>,
@@ -41,26 +42,11 @@ impl std::fmt::Debug for Own {
     }
 }
 
-/// Where the questions start: looked up once by name, then given to
-/// [`Own::new`].
-pub async fn start_nodes() -> Vec<SocketAddrV4> {
-    let mut out = Vec::new();
-    for host in START {
-        if let Ok(found) = tokio::net::lookup_host(host).await {
-            out.extend(found.filter_map(|a| match a {
-                SocketAddr::V4(a) => Some(a),
-                SocketAddr::V6(_) => None,
-            }));
-        }
-    }
-    out
-}
-
 impl Own {
     /// Starts looking at the first [`Self::poll`].
-    pub fn new(start: Vec<SocketAddrV4>) -> Self {
+    pub fn new(servers: Vec<SocketAddrV4>) -> Self {
         Self {
-            start,
+            servers,
             ..Self::default()
         }
     }
@@ -82,21 +68,16 @@ impl Own {
         if !self.looking && self.next_look.is_none_or(|t| now >= t) {
             self.looking = true;
             self.votes.clear();
-            self.asked.clear();
+            self.good.clear();
             self.open.clear();
-            self.rounds = 0;
-            self.round_ends = None;
-            self.todo = std::mem::take(&mut self.good);
-            self.todo.extend(&self.start);
+            for server in self.servers.clone() {
+                self.ask(server, &mut out);
+            }
+            self.look_ends = Some(now + WAIT);
         }
-        if self.looking && (self.open.is_empty() || self.round_ends.is_none_or(|t| now >= t)) {
+        if self.looking && (self.open.is_empty() || self.look_ends.is_none_or(|t| now >= t)) {
             self.open.clear();
-            if self.votes.len() < ENOUGH && self.rounds < ROUNDS {
-                self.ask(now, &mut out);
-            }
-            if self.open.is_empty() {
-                self.finish(now, port);
-            }
+            self.finish(now, port);
         }
         // The router forgets a quiet port.
         if !self.looking
@@ -104,16 +85,13 @@ impl Own {
             && self.next_touch.is_none_or(|t| now >= t)
         {
             self.next_touch = Some(now + KEEP_OPEN);
-            if let Some(node) = self.good.pop_front() {
-                self.good.push_back(node);
-                if let Ok(q) = Question::new() {
-                    out.push((node, q.packet.clone()));
-                    self.open.insert(node, q);
-                }
+            if let Some(server) = self.good.pop_front() {
+                self.good.push_back(server);
+                self.ask(server, &mut out);
             }
         }
         let wake = if self.looking {
-            self.round_ends
+            self.look_ends
         } else {
             [self.next_look, self.next_touch]
                 .into_iter()
@@ -123,22 +101,11 @@ impl Own {
         (out, wake.unwrap_or(now + WAIT).max(now))
     }
 
-    fn ask(&mut self, now: Instant, out: &mut Vec<(SocketAddrV4, Vec<u8>)>) {
-        while self.open.len() < AT_ONCE
-            && let Some(n) = self.todo.pop_front()
-        {
-            let ip = IpAddr::V4(*n.ip());
-            if is_public(ip)
-                && n.port() != 0
-                && self.asked.insert(ip)
-                && let Ok(q) = Question::new()
-            {
-                out.push((n, q.packet.clone()));
-                self.open.insert(n, q);
-            }
+    fn ask(&mut self, server: SocketAddrV4, out: &mut Vec<(SocketAddrV4, Vec<u8>)>) {
+        if let Ok(q) = Question::new() {
+            out.push((server, q.packet.clone()));
+            self.open.insert(server, q);
         }
-        self.rounds += 1;
-        self.round_ends = Some(now + WAIT);
     }
 
     fn finish(&mut self, now: Instant, port: u16) {
@@ -163,16 +130,13 @@ impl Own {
         let SocketAddr::V4(from) = from else {
             return false;
         };
-        let Some(a) = self.open.get(&from).and_then(|q| q.answer(packet)) else {
+        let Some(seen) = self.open.get(&from).and_then(|q| q.answer(packet)) else {
             return false;
         };
         self.open.remove(&from);
-        if self.looking {
-            self.todo.extend(a.nodes);
-            if let Some(s) = a.seen.filter(|s| is_public(IpAddr::V4(*s.ip()))) {
-                self.votes.push((s, port));
-                self.good.push_back(from);
-            }
+        if self.looking && is_public(IpAddr::V4(*seen.ip())) {
+            self.votes.push((seen, port));
+            self.good.push_back(from);
         }
         true
     }

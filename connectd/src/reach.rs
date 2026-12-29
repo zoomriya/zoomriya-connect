@@ -1,49 +1,45 @@
 //! Being reached from away, with no server:
-//! which of the box's addresses work from outside, published in the box's
-//! sealed record in the DHT, and what the home's network is like, for Box
-//! Desktop.
+//! which of the box's addresses work from outside, told to devices that
+//! ask on the public servers; and what the home's network is like, for
+//! Box Desktop.
 //!
-//! | Address | Published when |
+//! | Address | Told when |
 //! |---|---|
 //! | Public IPv6, stable (not the temporary privacy ones) | Always: first, as IPv6 often works where IPv4 cannot |
 //! | The port the router opened for the box (UPnP, PCP, NAT-PMP) | When the router allowed it and its own outside address is public |
-//! | The home's outside IPv4, as the DHT saw it, at the box's port | When the router opened nothing: works if someone forwarded the port |
+//! | The home's outside IPv4, as STUN servers saw it, at the box's port | When the router opened nothing: works if someone forwarded the port |
 //!
 //! A router whose own outside address is private, shared (100.64/10) or not
 //! what the internet sees sits behind a second NAT, usually the provider's
-//! CGNAT: no IPv4 address of the box can be reached then, and none is
-//! published.
+//! CGNAT: no IPv4 address of the box can be reached then, and none is told.
 //!
-//! Home-network addresses are never published: devices learn them at home.
+//! Home-network addresses are never told: devices learn them at home.
 
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
     num::NonZeroU16,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use iroh::Endpoint;
 use serde::Serialize;
-use tracing::{info, warn};
-use zoomriya_keys::record::{MAX_ADDRS, RecordSecret};
-use zoomriya_link::dht::Dht;
+use zoomriya_keys::secret::MAX_ADDRS;
 use zoomriya_proto::addrs::is_public;
 use zoomriya_punch::Seen;
 
 use crate::{daemon::Ctx, net};
 
-/// How often the record is published even when nothing changed: DHT nodes
-/// keep it for about two hours.
-const REPUBLISH: u64 = 30 * 60;
 /// How often the addresses are looked at.
 const LOOK: Duration = Duration::from_secs(60);
+/// How often the outside address is asked for though nothing changed.
+const ASK_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// What the box knows about being reached from away.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Reach {
-    /// The home's outside IPv4 address, as the DHT's nodes saw it.
+    /// The home's outside IPv4 address, as STUN servers saw it.
     pub outside_ipv4: Option<Ipv4Addr>,
     /// The address and port the router opened for the box.
     pub port_mapped: Option<SocketAddr>,
@@ -58,10 +54,8 @@ pub struct Reach {
     /// The router (or the provider's) uses a new port for every destination:
     /// no punching over IPv4. `None` until known.
     pub strict: Option<bool>,
-    /// What the record holds.
+    /// Where devices are told to find the box.
     pub published: Vec<SocketAddr>,
-    /// When it was last published.
-    pub published_at: Option<u64>,
 }
 
 /// 100.64.0.0/10, the providers' shared space (CGNAT).
@@ -72,7 +66,7 @@ fn is_shared(ip: Ipv4Addr) -> bool {
 
 /// What to publish, from iroh's addresses for the box (for IPv6), its stable
 /// IPv6 addresses (empty: all count as stable), the router's mapping and the
-/// outside IPv4 the DHT saw.
+/// outside IPv4 the internet saw.
 pub fn plan(
     addrs: &[SocketAddr],
     stable: &HashSet<Ipv6Addr>,
@@ -116,36 +110,50 @@ pub fn plan(
     r
 }
 
-/// Keeps the record published, and the box's reach up to date for Box
-/// Desktop, until the task is dropped.
-pub async fn keep_published(ctx: Arc<Ctx>, endpoint: Endpoint, record: RecordSecret) {
-    let dht = match Dht::start() {
-        Ok(d) => d,
-        Err(e) => {
-            warn!("the DHT: {e:#}");
-            return;
+/// The home's outside IPv4 address, asked again when something changed.
+#[derive(Default)]
+struct Outside {
+    found: Option<(Ipv4Addr, Instant)>,
+    /// The box's addresses and the router's mapping then.
+    network: (Vec<SocketAddr>, Option<SocketAddrV4>),
+}
+
+impl Outside {
+    async fn now(
+        &mut self,
+        addrs: &[SocketAddr],
+        mapped: Option<SocketAddrV4>,
+    ) -> Option<Ipv4Addr> {
+        let network = (addrs.to_vec(), mapped);
+        if let Some((ip, at)) = self.found
+            && at.elapsed() < ASK_AGAIN
+            && self.network == network
+        {
+            return Some(ip);
         }
-    };
+        let ip = zoomriya_punch::outside().await;
+        self.found = ip.map(|ip| (ip, Instant::now()));
+        self.network = network;
+        ip
+    }
+}
+
+/// Keeps the box's reach up to date, for devices that ask and for Box
+/// Desktop, until the task is dropped.
+pub async fn keep(ctx: Arc<Ctx>, endpoint: Endpoint) {
+    let mut outside = Outside::default();
     // The router's mapping for the box's port, for iroh's UDP.
     let ports = portmapper::Client::new(portmapper::Config::default());
     if let Some(p) = NonZeroU16::new(ctx.cfg.port) {
         ports.update_local_port(p);
     }
-    let mut last: Vec<SocketAddr> = Vec::new();
-    let mut last_at = 0u64;
     loop {
         ports.procure_mapping();
         let mapped = *ports.watch_external_address().borrow();
-        let outside = dht.outside().await;
         let addrs: Vec<SocketAddr> = endpoint.addr().ip_addrs().copied().collect();
-        tracing::debug!(?addrs, ?mapped, ?outside, "the box's addresses");
-        let mut reach = plan(
-            &addrs,
-            &net::stable_ipv6(),
-            mapped,
-            outside.ipv4.map(|a| *a.ip()),
-            ctx.cfg.port,
-        );
+        let seen = outside.now(&addrs, mapped).await;
+        tracing::debug!(?addrs, ?mapped, outside = ?seen, "the box's addresses");
+        let mut reach = plan(&addrs, &net::stable_ipv6(), mapped, seen, ctx.cfg.port);
         let needed = ctx.away.on() && reach.port_mapped.is_none();
         ctx.punch
             .send_if_modified(|n| std::mem::replace(n, needed) != needed);
@@ -156,27 +164,10 @@ pub async fn keep_published(ctx: Arc<Ctx>, endpoint: Endpoint, record: RecordSec
                 None => (None, None),
             };
         }
-        let now = crate::now();
         if !ctx.away.on() {
             // Remote access is off: nothing to find from away.
-            last.clear();
-            last_at = 0;
             reach.published.clear();
-        } else if !reach.published.is_empty()
-            && (reach.published != last || now >= last_at + REPUBLISH)
-        {
-            match dht.publish(&record, &reach.published, now).await {
-                Ok(()) => {
-                    if reach.published != last {
-                        info!(addrs = ?reach.published, "record published");
-                    }
-                    last = reach.published.clone();
-                    last_at = now;
-                }
-                Err(e) => warn!("publishing the record: {e:#}"),
-            }
         }
-        reach.published_at = (last_at > 0).then_some(last_at);
         if let Ok(mut r) = ctx.reach.lock() {
             *r = reach;
         }

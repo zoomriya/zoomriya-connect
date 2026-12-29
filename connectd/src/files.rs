@@ -32,19 +32,19 @@ pub fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Reads the secret behind the box's DHT record, or makes one the first time.
-pub fn record_secret(file: &Path) -> Result<zoomriya_keys::record::RecordSecret> {
-    use zoomriya_keys::record::RecordSecret;
+/// Reads the secret for introductions ([`zoomriya_keys::secret`]), or makes one the first time.
+pub fn meet_secret(file: &Path) -> Result<zoomriya_keys::secret::MeetSecret> {
+    use zoomriya_keys::secret::MeetSecret;
     match std::fs::read(file) {
         Ok(b) => {
             let bytes: [u8; 32] = b
                 .as_slice()
                 .try_into()
-                .with_context(|| format!("{} isn't a record secret", file.display()))?;
-            Ok(RecordSecret::from_bytes(bytes))
+                .with_context(|| format!("{} isn't a secret of 32 bytes", file.display()))?;
+            Ok(MeetSecret::from_bytes(bytes))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let s = RecordSecret::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let s = MeetSecret::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
             write_private(file, &s.to_bytes())?;
             Ok(s)
         }

@@ -345,7 +345,7 @@ async fn from_v6(v6: &Option<(UdpSocket, SocketAddr)>, buf: &mut [u8]) -> (usize
 
 /// Answers guests until dropped. `target`: the gateway's guests-only socket.
 pub async fn run(target: PathBuf, offers: mpsc::Receiver<New>) -> Result<()> {
-    let own = Own::new(zoomriya_punch::own::start_nodes().await);
+    let own = Own::new(zoomriya_punch::own::known().await);
     serve(target, offers, own).await
 }
 

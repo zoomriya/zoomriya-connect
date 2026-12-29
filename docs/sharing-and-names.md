@@ -22,7 +22,7 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 | The offer | The browser makes a WebRTC offer, seals it to the box's guest key and leaves it on public Nostr servers, under a topic that changes daily. The messages are of the kind servers pass on and do not keep |
 | The answer | The box, listening on the same servers, opens the offer and answers, sealed, under a topic only that guest and the box can work out |
 | The connection | Both sides punch and connect directly (WebRTC data channel, DTLS 1.3 or 1.2). Requests go over it to Photos' guest API; every other address is refused |
-| Public addresses | The browser asks a public STUN server; the box asks DHT nodes, from the same socket |
+| Public addresses | The browser asks a public STUN server; so does the box, from the same socket |
 
 | Guest's and home's networks | |
 |---|---|

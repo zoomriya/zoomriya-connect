@@ -163,9 +163,9 @@ impl Config {
         self.data_dir.join("guest.key")
     }
 
-    /// The file holding the secret behind the box's DHT record.
-    pub fn record_secret(&self) -> PathBuf {
-        self.data_dir.join("record.key")
+    /// The file holding the secret by which the box and its devices are introduced.
+    pub fn meet_secret(&self) -> PathBuf {
+        self.data_dir.join("meet.key")
     }
 }
 

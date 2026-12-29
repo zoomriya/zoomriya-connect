@@ -15,7 +15,7 @@ mod device;
 pub mod guest;
 pub mod meet;
 pub mod pake;
-pub mod record;
+pub mod secret;
 
 pub use device::{DeviceKey, link_key_message, new_test_chip};
 
@@ -30,8 +30,7 @@ pub enum KeyError {
     BadSignature,
 }
 
-/// Reads a key written the way ZOOMRIYA shows keys everywhere: z-base-32,
-/// as in address records.
+/// Reads a key written the way ZOOMRIYA shows keys everywhere: z-base-32.
 pub fn key_from_str(s: &str) -> Result<PublicKey, KeyError> {
     PublicKey::from_z32(s).map_err(|_| KeyError::Malformed)
 }

@@ -3,10 +3,10 @@
 //!
 //! | Message | Topic | Sealed | Also |
 //! |---|---|---|---|
-//! | [`Offer`], from the device | Derived from the record secret and the day | With a key from the record secret | Signed with the device's link key, for this box |
+//! | [`Offer`], from the device | Derived from the meet secret and the day | With a key from the meet secret | Signed with the device's link key, for this box |
 //! | [`Answer`], from the box | Random, named in the offer | The same key, tied to that topic | |
 //!
-//! Only the box and its paired devices have the record secret, so nobody
+//! Only the box and its paired devices have the meet secret, so nobody
 //! else can find, read or write either. A device taken off the list still has
 //! it, so the box checks the signature and its list; and connecting needs the
 //! link key all the same.
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     KeyError,
-    record::{MAX_ADDRS, RecordSecret},
+    secret::{MAX_ADDRS, MeetSecret},
 };
 
 /// Most guessed addresses in one message.
@@ -76,7 +76,7 @@ pub fn new_topic() -> Result<String, KeyError> {
     Ok(HEXLOWER.encode(&b))
 }
 
-fn seal(s: &RecordSecret, aad: &[u8], plain: &[u8]) -> Result<String, KeyError> {
+fn seal(s: &MeetSecret, aad: &[u8], plain: &[u8]) -> Result<String, KeyError> {
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|_| KeyError::Malformed)?;
     let sealed = ChaCha20Poly1305::new(&s.meet_key().into())
@@ -85,7 +85,7 @@ fn seal(s: &RecordSecret, aad: &[u8], plain: &[u8]) -> Result<String, KeyError> 
     Ok(BASE64URL_NOPAD.encode(&[&nonce[..], &sealed].concat()))
 }
 
-fn open(s: &RecordSecret, aad: &[u8], sealed: &str) -> Result<Vec<u8>, KeyError> {
+fn open(s: &MeetSecret, aad: &[u8], sealed: &str) -> Result<Vec<u8>, KeyError> {
     let b = BASE64URL_NOPAD
         .decode(sealed.as_bytes())
         .map_err(|_| KeyError::Malformed)?;
@@ -99,7 +99,7 @@ impl Offer {
     /// Signs it with the device's link key for the box, and seals it.
     pub fn seal(
         &self,
-        secret: &RecordSecret,
+        secret: &MeetSecret,
         link: &SecretKey,
         box_key: &PublicKey,
     ) -> Result<String, KeyError> {
@@ -111,11 +111,7 @@ impl Offer {
     }
 
     /// Opens an offer, and checks that the device it names made it.
-    pub fn open(
-        sealed: &str,
-        secret: &RecordSecret,
-        box_key: &PublicKey,
-    ) -> Result<Self, KeyError> {
+    pub fn open(sealed: &str, secret: &MeetSecret, box_key: &PublicKey) -> Result<Self, KeyError> {
         let s: Signed = serde_json::from_slice(&open(secret, OFFER, sealed)?)
             .map_err(|_| KeyError::Malformed)?;
         let mut offer: Self = serde_json::from_str(&s.offer).map_err(|_| KeyError::Malformed)?;
@@ -143,13 +139,13 @@ impl Offer {
 
 impl Answer {
     /// Seals it for whoever asked for an answer at `topic`.
-    pub fn seal(&self, secret: &RecordSecret, topic: &str) -> Result<String, KeyError> {
+    pub fn seal(&self, secret: &MeetSecret, topic: &str) -> Result<String, KeyError> {
         let plain = serde_json::to_vec(self).map_err(|_| KeyError::Malformed)?;
         seal(secret, &[ANSWER, topic.as_bytes()].concat(), &plain)
     }
 
     /// Opens the answer to the offer that named `topic`.
-    pub fn open(sealed: &str, secret: &RecordSecret, topic: &str) -> Result<Self, KeyError> {
+    pub fn open(sealed: &str, secret: &MeetSecret, topic: &str) -> Result<Self, KeyError> {
         let plain = open(secret, &[ANSWER, topic.as_bytes()].concat(), sealed)?;
         let mut a: Self = serde_json::from_slice(&plain).map_err(|_| KeyError::Malformed)?;
         a.addrs.truncate(MAX_ADDRS);
@@ -164,7 +160,7 @@ mod tests {
 
     #[test]
     fn only_the_device_itself_can_offer_and_only_to_its_box() {
-        let secret = RecordSecret::generate().expect("secret");
+        let secret = MeetSecret::generate().expect("secret");
         let (box_key, link, other) = (
             SecretKey::from_bytes(&[1; 32]),
             SecretKey::from_bytes(&[2; 32]),
@@ -177,13 +173,12 @@ mod tests {
             guessed: Vec::new(),
             answer: new_topic().expect("topic"),
         };
-        let at =
-            |s: &str, secret: &RecordSecret, b: &SecretKey| Offer::open(s, secret, &b.public());
+        let at = |s: &str, secret: &MeetSecret, b: &SecretKey| Offer::open(s, secret, &b.public());
         let sealed = offer.seal(&secret, &link, &box_key.public()).expect("seal");
         assert_eq!(at(&sealed, &secret, &box_key), Ok(offer.clone()));
         // Another box, another secret, another device pretending.
         assert!(at(&sealed, &secret, &other).is_err());
-        let stranger = RecordSecret::generate().expect("secret");
+        let stranger = MeetSecret::generate().expect("secret");
         assert!(at(&sealed, &stranger, &box_key).is_err());
         let forged = offer
             .seal(&secret, &other, &box_key.public())
@@ -204,7 +199,7 @@ mod tests {
 
     #[test]
     fn the_topic_moves_every_day() {
-        let s = RecordSecret::from_bytes([7; 32]);
+        let s = MeetSecret::from_bytes([7; 32]);
         assert_eq!(s.meet_topic(20_000).len(), 64);
         assert_ne!(s.meet_topic(20_000), s.meet_topic(20_001));
     }

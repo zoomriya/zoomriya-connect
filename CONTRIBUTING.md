@@ -40,7 +40,7 @@ your work, and your contribution stays available to everyone under the AGPL.
 | Tests | Add or update tests with every change; [docs/testing.md](docs/testing.md) explains which |
 | Docs | Update the page in `docs/` that describes what you changed |
 | Commits | Small and focused, with a message that says what changed and why |
-| Words people see | Plain and short. Never name Tor or the DHT in anything a family sees (the apps, Box Desktop); technical docs may |
+| Words people see | Plain and short. Never name Tor in anything a family sees (the apps, Box Desktop); technical docs may |
 
 ## Licence
 

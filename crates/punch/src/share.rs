@@ -21,10 +21,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use socket2::{Domain, SockRef, Socket, Type};
+use socket2::{Domain, MsgHdr, SockAddr, SockRef, Socket, Type};
 use tokio::{net::UdpSocket, task::JoinSet};
 
-use crate::ask::{Answer, LARGEST, Question, WAIT};
+use crate::{
+    ask::{LARGEST, Question, WAIT},
+    beside::Answers,
+};
 
 /// Longer than iroh's wait after a change.
 const STEADY: Duration = Duration::from_millis(600);
@@ -54,10 +57,43 @@ pub async fn lost(port: u16) -> bool {
 }
 
 /// Sends a question from iroh's own socket and does not wait for the answer.
-pub fn touch(port: u16, node: SocketAddrV4) -> Result<()> {
+pub fn touch(port: u16, server: SocketAddrV4) -> Result<()> {
     let fd = socket_on(port)?.context("iroh's socket was not found")?;
-    SockRef::from(&fd).send_to(&Question::new()?.packet, &SocketAddr::V4(node).into())?;
+    SockRef::from(&fd).send_to(&Question::new()?.packet, &SocketAddr::V4(server).into())?;
     Ok(())
+}
+
+/// Sends one byte to each of `to` from iroh's own socket, to pass no more
+/// than `hops` routers. Only these packets: iroh's own keep their TTL. How
+/// many were sent.
+pub fn send_short(port: u16, to: &[SocketAddrV4], hops: u8) -> Result<usize> {
+    let fd = socket_on(port)?.context("iroh's socket was not found")?;
+    let ttl = ttl_message(hops);
+    let sent = to.iter().filter(|a| {
+        let addr = SockAddr::from(**a);
+        let byte = [std::io::IoSlice::new(&[0])];
+        let message = MsgHdr::new()
+            .with_addr(&addr)
+            .with_buffers(&byte)
+            .with_control(&ttl);
+        SockRef::from(&fd).sendmsg(&message, 0).is_ok()
+    });
+    Ok(sent.count())
+}
+
+/// The control message that sets one packet's TTL (ip(7), cmsg(3)): its
+/// length as a `size_t`, the level IPPROTO_IP, the type IP_TTL, the value,
+/// filled up to a whole `size_t`.
+fn ttl_message(hops: u8) -> Vec<u8> {
+    const IPPROTO_IP: i32 = 0;
+    const IP_TTL: i32 = 2;
+    let word = size_of::<usize>();
+    let mut m = (word + 12).to_ne_bytes().to_vec();
+    m.extend(IPPROTO_IP.to_ne_bytes());
+    m.extend(IP_TTL.to_ne_bytes());
+    m.extend(i32::from(hops).to_ne_bytes());
+    m.resize(m.len().next_multiple_of(word), 0);
+    m
 }
 
 /// Allows sharing the port until dropped.
@@ -119,30 +155,30 @@ fn own_copy(n: i32) -> Option<OwnedFd> {
         .ok()
 }
 
-fn connected(port: u16, node: SocketAddrV4) -> Result<UdpSocket> {
+fn connected(port: u16, server: SocketAddrV4) -> Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
     s.set_nonblocking(true)?;
     s.set_reuse_address(true)?;
     s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
-    s.connect(&SocketAddr::V4(node).into())?;
+    s.connect(&SocketAddr::V4(server).into())?;
     Ok(UdpSocket::from_std(s.into())?)
 }
 
-/// Asks `nodes` at once from `port`, which iroh is using. Nothing is asked,
+/// Asks `servers` at once from `port`, which iroh is using. Nothing is asked,
 /// or no more answers come, when the network changes.
-pub async fn round(port: u16, nodes: &[SocketAddrV4]) -> Result<Vec<(SocketAddrV4, Answer)>> {
+pub async fn round(port: u16, servers: &[SocketAddrV4]) -> Result<Answers> {
     let steady = network();
     tokio::time::sleep(STEADY).await;
     anyhow::ensure!(network() == steady, "the network is changing");
     let sockets: Vec<_> = {
         let _shared = Shared::allow(port)?;
-        nodes
+        servers
             .iter()
             .map(|n| connected(port, *n).map(|s| (*n, s)))
             .collect::<Result<_>>()?
     };
     let mut asking = JoinSet::new();
-    for (node, socket) in sockets {
+    for (server, socket) in sockets {
         asking.spawn(async move {
             let q = Question::new().ok()?;
             socket.send(&q.packet).await.ok()?;
@@ -151,7 +187,7 @@ pub async fn round(port: u16, nodes: &[SocketAddrV4]) -> Result<Vec<(SocketAddrV
                 loop {
                     let n = socket.recv(&mut buf).await.ok()?;
                     if let Some(a) = q.answer(&buf[..n]) {
-                        return Some((node, a));
+                        return Some((server, a));
                     }
                 }
             })

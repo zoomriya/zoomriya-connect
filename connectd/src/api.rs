@@ -244,7 +244,6 @@ async fn set_away(State(ctx): State<Shared>, Json(r): Json<SetAway>) -> Response
         && let Ok(mut reach) = ctx.reach.lock()
     {
         reach.published.clear();
-        reach.published_at = None;
     }
     let cut = if r.on {
         0

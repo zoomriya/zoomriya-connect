@@ -1,8 +1,8 @@
 //! connectd's side of iroh: pairing at home, and the family link from
 //! anywhere. iroh chooses the paths; connectd decides who gets in, on every
-//! path, from its own list. Away, devices reach the box at the addresses in
-//! its DHT record, or through the box's own relay behind its onion service
-//! (crate::relay).
+//! path, from its own list. Away, devices reach the box after an
+//! introduction on public servers (crate::meet), or through the box's own relay
+//! behind its onion service (crate::relay).
 
 use std::{
     collections::HashMap,
@@ -24,7 +24,7 @@ use tracing::{debug, info, warn};
 use zoomriya_keys::{
     PublicKey, SecretKey,
     pake::{self, Side},
-    record::RecordSecret,
+    secret::MeetSecret,
 };
 use zoomriya_proto::{
     laptop::{LaptopFinish, LaptopHello},
@@ -45,8 +45,8 @@ pub const VERSION: u32 = 1;
 /// How the endpoint is set up.
 #[derive(Debug, Clone)]
 pub struct LinkConfig {
-    /// The secret behind the box's DHT record, given to devices at pairing.
-    pub record: Option<RecordSecret>,
+    /// The secret for introductions, given to devices at pairing.
+    pub meet_secret: Option<MeetSecret>,
     /// Where to listen.
     pub bind: Vec<SocketAddr>,
     /// The box's web servers.
@@ -251,7 +251,7 @@ fn outcome(r: Result<(Device, Vec<SocketAddr>), Refused>, cfg: &LinkConfig) -> P
             );
             PairResponse::Paired {
                 addrs,
-                record: cfg.record.as_ref().map(RecordSecret::to_b64),
+                meet_secret: cfg.meet_secret.as_ref().map(MeetSecret::to_b64),
                 onion: cfg.onion.clone(),
             }
         }

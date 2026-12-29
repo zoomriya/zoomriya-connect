@@ -42,69 +42,6 @@ fn from_another_port_only_when_the_router_keeps_ports() {
     assert_eq!(judge(&votes(5000, &["81.2.69.142:61000"; 3]), 443), None);
 }
 
-#[test]
-fn answers_are_read_and_others_left() {
-    let q = ask::Question::new().expect("question");
-    let tag = q.packet[q.packet.len() - 11..q.packet.len() - 7].to_vec();
-    let mut p = b"d2:ip6:\x51\x02\x45\x8e\x01\xbb1:rd2:id20:aaaaaaaaaaaaaaaaaaaa5:nodes26:bbbbbbbbbbbbbbbbbbbb\x5b\xc6\xae\xc0\x1a\xe1e1:t4:".to_vec();
-    p.extend(&tag);
-    p.extend(b"1:y1:re");
-    let got = q.answer(&p).expect("answer");
-    assert_eq!(got.seen, Some(a("81.2.69.142:443")));
-    assert_eq!(got.nodes, vec![a("91.198.174.192:6881")]);
-    assert_eq!(ask::Question::new().expect("other").answer(&p), None);
-    for bad in [&b""[..], b"d", b"i1e", &p[..p.len() - 3], b"\xff\xfe"] {
-        assert_eq!(q.answer(bad), None);
-    }
-}
-
-#[test]
-fn hostile_packets_are_harmless() {
-    let q = ask::Question::new().expect("question");
-    let nested = [&b"d1:a"[..], &[b'l'; 2000]].concat();
-    let huge = b"d99999999999999999999999:a".to_vec();
-    let past_the_end = b"d1:t999:abc".to_vec();
-    for bad in [
-        nested,
-        huge,
-        past_the_end,
-        vec![b'd'; 2048],
-        b"d1:aee".to_vec(),
-    ] {
-        assert_eq!(q.answer(&bad), None);
-    }
-    // What we do not know is skipped, however it is nested.
-    let mut p = b"d1:ald1:bi-5eee2:ip6:\x51\x02\x45\x8e\x01\xbb1:t4:".to_vec();
-    p.extend(&q.packet[q.packet.len() - 11..q.packet.len() - 7]);
-    p.extend(b"e");
-    assert_eq!(
-        q.answer(&p).and_then(|a| a.seen),
-        Some(a("81.2.69.142:443"))
-    );
-}
-
-/// DHT nodes on this machine.
-async fn nodes(n: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for _ in 0..n {
-        let s = UdpSocket::bind("127.0.0.1:0").await.expect("node");
-        out.push(s.local_addr().expect("addr").to_string());
-        tokio::spawn(async move {
-            let mut b = [0u8; 512];
-            while let Ok((n, SocketAddr::V4(f))) = s.recv_from(&mut b).await {
-                let mut r = b"d2:ip6:".to_vec();
-                r.extend(f.ip().octets());
-                r.extend(f.port().to_be_bytes());
-                r.extend(b"1:rd2:id20:aaaaaaaaaaaaaaaaaaaae1:t4:");
-                r.extend(&b[n - 11..n - 7]);
-                r.extend(b"1:y1:re");
-                let _ = s.send_to(&r, f).await;
-            }
-        });
-    }
-    out
-}
-
 async fn endpoint() -> Endpoint {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
@@ -140,8 +77,10 @@ async fn reaches(from: &Endpoint, to: &Endpoint) -> bool {
 async fn finds_the_address_while_iroh_keeps_working() {
     let (one, two) = (endpoint().await, endpoint().await);
     let port = ipv4_port(&one).expect("port");
-    let mut l = Looker::new(nodes(6).await);
-    l.any_addr = true;
+    let mut l = Looker {
+        test: servers(6).await,
+        ..Looker::default()
+    };
     let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let found = |shared| {
         Some(Found {
@@ -206,7 +145,7 @@ async fn iroh_keeps_its_socket_when_the_network_changes() {
 async fn nobody_else_can_take_the_port() {
     let one = endpoint().await;
     let port = ipv4_port(&one).expect("port");
-    let node = nodes(1).await.remove(0).parse().expect("node");
+    let node = servers(1).await.remove(0).parse().expect("node");
     assert_eq!(share::round(port, &[node]).await.expect("round").len(), 1);
     let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).expect("s");
     s.set_reuse_address(true).expect("reuse");
@@ -216,16 +155,155 @@ async fn nobody_else_can_take_the_port() {
 
 #[tokio::test]
 async fn asks_beside_where_ports_cannot_be_shared() {
-    let nodes: Vec<SocketAddrV4> = nodes(3)
-        .await
-        .iter()
-        .map(|n| n.parse().expect("node"))
-        .collect();
-    let (answers, from) = beside::round(&nodes).await.expect("round");
-    let votes: Vec<_> = answers
-        .iter()
-        .filter_map(|(_, a)| a.seen.map(|s| (s, from)))
-        .collect();
+    let servers: Vec<_> = servers(3).await.iter().map(|n| a(n)).collect();
+    let (answers, from) = beside::round(&servers).await.expect("round");
+    let votes: Vec<_> = answers.iter().map(|(_, seen)| (*seen, from)).collect();
     assert_ne!(from, 443);
     assert_eq!(judge(&votes, 443), Some(Seen::At(a("127.0.0.1:443"))));
+}
+
+fn stun_reply(q: &ask::Question, attributes: &[u8]) -> Vec<u8> {
+    let mut p = vec![1, 1];
+    p.extend((attributes.len() as u16).to_be_bytes());
+    p.extend(&q.packet[4..20]);
+    p.extend(attributes);
+    p
+}
+
+/// 81.2.69.142:443, hidden (XOR-MAPPED-ADDRESS) and plain (MAPPED-ADDRESS).
+const HIDDEN: [u8; 12] = [0, 0x20, 0, 8, 0, 1, 0x20, 0xa9, 0x70, 0x10, 0xe1, 0xcc];
+const PLAIN: [u8; 12] = [0, 1, 0, 8, 0, 1, 1, 0xbb, 81, 2, 69, 142];
+
+#[test]
+fn stun_answers_are_read_and_others_left() {
+    let q = ask::Question::new().expect("question");
+    assert_eq!(q.packet.len(), 20);
+    let seen = |attributes: &[u8]| q.answer(&stun_reply(&q, attributes));
+    let ours = Some(a("81.2.69.142:443"));
+    assert_eq!(seen(&HIDDEN), ours);
+    assert_eq!(seen(&PLAIN), ours);
+    // A router rewrote the plain one: the hidden one counts.
+    let mut rewritten = PLAIN;
+    rewritten[8..].copy_from_slice(&[192, 168, 1, 20]);
+    assert_eq!(seen(&[rewritten, HIDDEN].concat()), ours);
+    // Something else first, 5 bytes filled up to 8.
+    let other = [0x80, 0x22, 0, 5, b'a', b'b', b'c', b'd', b'e', 0, 0, 0];
+    assert_eq!(seen(&[&other[..], &HIDDEN].concat()), ours);
+    assert_eq!(seen(&[]), None);
+
+    let good = stun_reply(&q, &HIDDEN);
+    let other = ask::Question::new().expect("other");
+    assert_eq!(other.answer(&good), None, "another question's");
+    let mut refused = good.clone();
+    refused[1] = 0x11;
+    let mut too_long = good.clone();
+    too_long[23] = 200;
+    for bad in [&b""[..], &good[..19], &good[..30], &refused, &too_long] {
+        assert_eq!(q.answer(bad), None);
+    }
+    // No panic, whatever comes.
+    for n in 0..good.len() {
+        for b in [0, 1, 0x7f, 0xff] {
+            let mut p = good.clone();
+            p[n] = b;
+            let _ = q.answer(&p);
+        }
+    }
+}
+
+/// STUN servers on this machine.
+async fn servers(n: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let s = UdpSocket::bind("127.0.0.1:0").await.expect("server");
+        out.push(s.local_addr().expect("addr").to_string());
+        tokio::spawn(async move {
+            let mut b = [0u8; 512];
+            while let Ok((20, SocketAddr::V4(f))) = s.recv_from(&mut b).await {
+                let mut r = vec![1, 1, 0, 12];
+                r.extend(&b[4..20]);
+                r.extend([0, 1, 0, 8, 0, 1]);
+                r.extend(f.port().to_be_bytes());
+                r.extend(f.ip().octets());
+                let _ = s.send_to(&r, f).await;
+            }
+        });
+    }
+    out
+}
+
+/// A socket of our own gets its address, and its port is kept open.
+#[test]
+fn an_own_socket_asks_too() {
+    let servers: Vec<_> = (11..=18)
+        .map(|n| SocketAddrV4::new(Ipv4Addr::new(81, 2, 69, n), 3478))
+        .collect();
+    let mut own = own::Own::new(servers);
+    let now = std::time::Instant::now();
+    let (out, _) = own.poll(now, 443);
+    assert_eq!(out.len(), 8);
+    for (to, packet) in &out {
+        let mut p = vec![1, 1, 0, 12];
+        p.extend(&packet[4..20]);
+        p.extend(HIDDEN);
+        assert!(own.receive(SocketAddr::V4(*to), &p, 443));
+        assert!(!own.receive(SocketAddr::V4(*to), &p, 443), "once only");
+    }
+    let (touch, _) = own.poll(now, 443);
+    assert_eq!(own.seen(), Some(Seen::At(a("81.2.69.142:443"))));
+    assert_eq!(touch.len(), 1);
+    assert!(own.poll(now + KEEP_OPEN / 2, 443).0.is_empty());
+    assert_eq!(own.poll(now + KEEP_OPEN, 443).0.len(), 1);
+}
+
+#[test]
+fn a_changed_but_steady_port_is_no_failure_in_a_check() {
+    let mut v = votes(5000, &["81.2.69.142:61000"; 5]);
+    v.extend(votes(6000, &["81.2.69.142:61001"; 2]));
+    assert_eq!(judge_a_round(&v), Some(Seen::At(a("81.2.69.142:61000"))));
+    let strict = votes(5000, &["81.2.69.142:1", "81.2.69.142:2", "81.2.69.142:3"]);
+    assert!(matches!(judge_a_round(&strict), Some(Seen::Strict(_))));
+    assert_eq!(judge_a_round(&[]), None);
+}
+
+/// By hand: the address iroh's own port gets here, as STUN servers see it.
+#[tokio::test]
+#[ignore = "asks real STUN servers"]
+async fn irohs_address_on_this_network() {
+    let ep = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind_addr("0.0.0.0:0")
+        .expect("addr")
+        .bind()
+        .await
+        .expect("endpoint");
+    let port = ipv4_port(&ep).expect("port");
+    let found = Looker::default().look(port).await.expect("socket");
+    let found = found.expect("an address");
+    let kept = found.seen.at().is_some_and(|a| a.port() == port);
+    println!(
+        "strict: {}, port kept: {kept}, asked from iroh's port: {}",
+        found.seen.at().is_none(),
+        found.shared
+    );
+}
+
+/// The TTL itself was checked on a real network (docs/testing.md).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn opening_packets_leave_from_irohs_port() {
+    let (one, two) = (endpoint().await, endpoint().await);
+    let port = ipv4_port(&one).expect("port");
+    let other = std::net::UdpSocket::bind("127.0.0.1:0").expect("other");
+    let SocketAddr::V4(to) = other.local_addr().expect("addr") else {
+        panic!("IPv4")
+    };
+    other
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .expect("timeout");
+    let mut buf = [0u8; 16];
+    assert!(opening::open(&one, &[to]));
+    let (n, from) = other.recv_from(&mut buf).expect("arrives");
+    assert_eq!((n, from.port()), (1, port));
+    assert!(reaches(&two, &one).await, "iroh still works");
 }

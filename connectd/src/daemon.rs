@@ -1,7 +1,7 @@
 //! connectd running: the link on the box's port, with no ZOOMRIYA server. At
-//! home, devices pair and connect over the home network; away, at the
-//! addresses in the box's DHT record, or through the box's own relay behind
-//! its onion service while punching finds a direct path.
+//! home, devices pair and connect over the home network; away, after
+//! an introduction on public servers, or through the box's own relay behind its
+//! onion service while punching finds a direct path.
 
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use tracing::{info, warn};
-use zoomriya_keys::{SecretKey, record::RecordSecret};
+use zoomriya_keys::{SecretKey, secret::MeetSecret};
 
 use crate::{
     away::Away,
@@ -35,8 +35,8 @@ pub struct Ctx {
     pub devices: Arc<Devices>,
     /// Live connections, while the link runs.
     pub live: Mutex<Option<Live>>,
-    /// The secret behind the box's record in the DHT.
-    pub record: RecordSecret,
+    /// The secret for introductions.
+    pub meet_secret: MeetSecret,
     /// The box's guest key, in every guest link.
     pub guest_key: zoomriya_keys::guest::GuestKey,
     /// What the box knows about being reached from away.
@@ -44,7 +44,7 @@ pub struct Ctx {
     /// Whether the box needs its public IPv4 address found, for punching:
     /// remote access is on and the router opened no port.
     pub punch: tokio::sync::watch::Sender<bool>,
-    /// That address, as DHT nodes saw it.
+    /// That address, as STUN servers saw it.
     pub seen: tokio::sync::watch::Sender<Option<Seen>>,
     /// The box's onion address, once its relay runs behind it.
     pub onion: Mutex<Option<String>>,
@@ -73,7 +73,7 @@ impl Ctx {
             box_key: crate::files::key(&cfg.box_key())?,
             devices: Arc::new(Devices::open(&crate::link::devices_file(&cfg.data_dir))?),
             live: Mutex::new(None),
-            record: crate::files::record_secret(&cfg.record_secret())?,
+            meet_secret: crate::files::meet_secret(&cfg.meet_secret())?,
             guest_key: crate::files::guest_key(&cfg.guest_key())?,
             reach: Mutex::default(),
             punch: tokio::sync::watch::Sender::new(false),
@@ -119,7 +119,7 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
             ],
             targets: ctx.cfg.targets.clone(),
             pairing_from_loopback: false,
-            record: Some(ctx.record.clone()),
+            meet_secret: Some(ctx.meet_secret.clone()),
             relay: relay.as_ref().map(|r| r.url.clone()),
             onion: onion_address,
             away: ctx.away.clone(),
@@ -131,10 +131,9 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
         *l = Some(link.live.clone());
     }
     info!("link on");
-    let publishing = tokio::spawn(crate::reach::keep_published(
+    let publishing = tokio::spawn(crate::reach::keep(
         ctx.clone(),
         link.router.endpoint().clone(),
-        ctx.record.clone(),
     ));
     // Devices learn the address through the relay or the public servers, and
     // both sides punch.
