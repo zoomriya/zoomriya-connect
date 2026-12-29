@@ -577,11 +577,11 @@ async fn set_records(s: &Settings, a: &[Value], aaaa: &[Value]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use data_encoding::BASE64;
 
-    fn settings() -> Settings {
+    pub(crate) fn settings() -> Settings {
         Settings {
             domain: "smith.ca".into(),
             dns: Tsig {

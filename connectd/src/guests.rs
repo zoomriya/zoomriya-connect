@@ -7,6 +7,9 @@
 //! | The viewer page, `https://guest.zoomriya.app/#…` | Remote access is on | The photos come straight from the box, over WebRTC ([`crate::web_guests`]) |
 //! | Otherwise | Always | Guest links work at home |
 //!
+//! The box's firewall opens TCP 8443 only while `guest-door` is there, which
+//! connectd keeps while the family has its own name and remote access is on.
+//!
 //! The door is checked from outside, through Tor, as a stranger would see
 //! it: the viewer answers, and nothing else does.
 //!
@@ -67,6 +70,8 @@ pub struct Guests {
     status: Mutex<GuestsStatus>,
     /// How many of the servers that introduce guests are connected.
     pub introducers: tokio::sync::watch::Sender<usize>,
+    /// Remote access or the family's own name changed.
+    wake: tokio::sync::Notify,
 }
 
 impl Default for Guests {
@@ -74,6 +79,7 @@ impl Default for Guests {
         Self {
             status: Mutex::default(),
             introducers: tokio::sync::watch::Sender::new(0),
+            wake: tokio::sync::Notify::new(),
         }
     }
 }
@@ -84,6 +90,12 @@ impl Guests {
         let mut s = self.status.lock().map(|s| s.clone()).unwrap_or_default();
         s.web_introducers = *self.introducers.borrow();
         s
+    }
+
+    /// Remote access or the family's own name was turned on or off: the door
+    /// follows at once.
+    pub fn look_again(&self) {
+        self.wake.notify_one();
     }
 
     /// Whether the box listens for guests of the viewer page.
@@ -229,68 +241,105 @@ async fn check_from_outside(tor: &Tor, host: &str) -> (Option<bool>, Option<bool
     (reachable, only_viewer)
 }
 
-/// Keeps the door and `guests.json` current, until stopped.
+/// Tells the box's firewall whether the guests' port should be open: the file
+/// is there, or it is not. connectd has no rights over the firewall itself.
+fn tell_firewall(file: &Path, open: bool) -> Result<()> {
+    if open {
+        if !file.exists() {
+            std::fs::write(file, b"").with_context(|| format!("writing {}", file.display()))?;
+        }
+        return Ok(());
+    }
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Asks the router for the port, and checks the door from outside.
+async fn look(ctx: &Ctx, tor: Option<&Tor>, share: &str) {
+    match open_door().await {
+        Ok(()) => {
+            if !ctx.guests.status().door_mapped {
+                info!("the guests' door is open");
+            }
+            ctx.guests.update(|s| {
+                s.door_mapped = true;
+                s.problem = None;
+            });
+        }
+        Err(e) => {
+            debug!("the guests' door: {e:#}");
+            ctx.guests.update(|s| {
+                s.door_mapped = false;
+                s.problem = Some(format!("{e:#}"));
+            });
+        }
+    }
+    // A certificate is needed before strangers can be shown anything.
+    if let Some(tor) = tor
+        && ctx.names.status().certificate_days.is_some()
+    {
+        let (reachable, only_viewer) = check_from_outside(tor, share).await;
+        if only_viewer == Some(false) {
+            warn!("from outside, more than the album viewer answers at the guests' door");
+        }
+        ctx.guests.update(|s| {
+            s.door_reachable = reachable;
+            s.door_only_viewer = only_viewer;
+            s.checked_at = Some(crate::now());
+        });
+    }
+}
+
+/// Keeps the door and `guests.json` current, until stopped. Turning remote
+/// access or the family's own name on or off takes effect at once
+/// ([`Guests::look_again`]), even in the middle of a check.
 pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
     let file = ctx.cfg.guests_file.clone();
     let mut last: Option<ForPhotos> = None;
-    let mut was_open = false;
+    // The router may have the port open for the box.
+    let mut asked = false;
+    let mut checked_name = None;
     loop {
-        let names = ctx.names.settings();
-        let wanted = ctx.away.on() && names.is_some();
-        let door = names
-            .as_ref()
-            .map(|n| format!("https://{}:{DOOR_PORT}", n.share()));
-        if wanted {
-            match open_door().await {
-                Ok(()) => {
-                    if !was_open {
-                        info!("the guests' door is open");
-                    }
-                    was_open = true;
-                    ctx.guests.update(|s| {
-                        s.door_mapped = true;
-                        s.problem = None;
-                    });
-                }
-                Err(e) => {
-                    debug!("the guests' door: {e:#}");
-                    was_open = false;
-                    ctx.guests.update(|s| {
-                        s.door_mapped = false;
-                        s.problem = Some(format!("{e:#}"));
-                    });
-                }
-            }
-            // A certificate is needed before strangers can be shown anything.
-            if let (Some(tor), Some(n)) = (&tor, &names)
-                && ctx.names.status().certificate_days.is_some()
-            {
-                let (reachable, only_viewer) = check_from_outside(tor, &n.share()).await;
-                if only_viewer == Some(false) {
-                    warn!("from outside, more than the album viewer answers at the guests' door");
-                }
-                ctx.guests.update(|s| {
-                    s.door_reachable = reachable;
-                    s.door_only_viewer = only_viewer;
-                    s.checked_at = Some(crate::now());
-                });
-            }
-        } else if was_open {
-            close_door().await;
-            was_open = false;
-            info!("the guests' door is closed");
+        // One value for the whole turn: nobody's name while the door is shut.
+        let share = ctx
+            .names
+            .settings()
+            .filter(|_| ctx.away.on())
+            .map(|n| n.share());
+        if let Err(e) = tell_firewall(&ctx.cfg.guest_door_file, share.is_some()) {
+            warn!("the guests' port in the firewall: {e:#}");
         }
-        let reachable = ctx.guests.status().door_reachable == Some(true);
-        ctx.guests.update(|s| {
-            s.door = door.clone().filter(|_| wanted);
-            if !wanted {
+        // What an earlier check found says nothing about another name.
+        if checked_name != share {
+            ctx.guests.update(|s| {
                 s.door_mapped = false;
                 s.door_reachable = None;
                 s.door_only_viewer = None;
-            }
-        });
+                s.problem = None;
+            });
+            checked_name.clone_from(&share);
+        }
+        let mut changed = false;
+        if let Some(share) = &share {
+            asked = true;
+            changed = tokio::select! {
+                () = look(&ctx, tor.as_ref(), share) => false,
+                () = ctx.guests.wake.notified() => true,
+            };
+        }
+        if changed {
+            continue;
+        }
+        let door = share.map(|s| format!("https://{s}:{DOOR_PORT}"));
+        ctx.guests.update(|s| s.door.clone_from(&door));
+        let shut = door.is_none();
+        let reachable = ctx.guests.status().door_reachable == Some(true);
         let now = ForPhotos {
-            door: door.filter(|_| wanted && reachable),
+            door: door.filter(|_| reachable),
             web: ctx
                 .away
                 .on()
@@ -302,7 +351,15 @@ pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
                 Err(e) => debug!("{e:#}"),
             }
         }
-        tokio::time::sleep(LOOK).await;
+        if shut && asked {
+            close_door().await;
+            asked = false;
+            info!("the guests' door is closed");
+        }
+        tokio::select! {
+            () = tokio::time::sleep(LOOK) => {}
+            () = ctx.guests.wake.notified() => {}
+        }
     }
 }
 
@@ -328,6 +385,62 @@ mod tests {
             let mode = std::fs::metadata(&f).expect("meta").permissions().mode();
             assert_eq!(mode & 0o777, 0o640);
         }
+    }
+
+    #[test]
+    fn the_firewall_is_told_open_and_shut() {
+        let dir = tempfile::tempdir().expect("dir");
+        let f = dir.path().join("guest-door");
+        tell_firewall(&f, false).expect("shut already");
+        tell_firewall(&f, true).expect("open");
+        tell_firewall(&f, true).expect("still open");
+        assert!(f.exists());
+        tell_firewall(&f, false).expect("shut");
+        assert!(!f.exists());
+    }
+
+    /// Without the family's own name there is no door; with it the door
+    /// follows, and turning remote access off shuts it at once.
+    #[tokio::test]
+    async fn the_door_follows_the_switches_at_once() {
+        let dir = tempfile::tempdir().expect("dir");
+        let door = dir.path().join("guest-door");
+        let ctx = Arc::new(
+            Ctx::open(crate::config::Config {
+                data_dir: dir.path().join("data"),
+                guests_file: dir.path().join("guests.json"),
+                guest_door_file: door.clone(),
+                ..Default::default()
+            })
+            .expect("ctx"),
+        );
+        let becomes = async |there: bool| {
+            for _ in 0..100 {
+                if door.exists() == there {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            false
+        };
+        let keeping = tokio::spawn(keep(ctx.clone(), None));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!door.exists(), "no name, no door");
+        ctx.names
+            .set(Some(crate::names::tests::settings()))
+            .expect("name");
+        ctx.guests.look_again();
+        assert!(becomes(true).await, "a name opens it");
+        ctx.away.set(false).expect("off");
+        ctx.guests.look_again();
+        assert!(becomes(false).await, "off shuts it");
+        ctx.away.set(true).expect("on");
+        ctx.guests.look_again();
+        assert!(becomes(true).await, "on opens it again");
+        ctx.names.set(None).expect("no name");
+        ctx.guests.look_again();
+        assert!(becomes(false).await, "no name shuts it");
+        keeping.abort();
     }
 
     #[test]

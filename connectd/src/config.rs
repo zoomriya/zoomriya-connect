@@ -31,6 +31,10 @@ pub struct Config {
     /// Where Photos reads the guest links' addresses (crate::guests).
     #[serde(default = "guests_file")]
     pub guests_file: PathBuf,
+    /// There while the guests' port should be open: the box's firewall opens
+    /// and closes it from this (crate::guests).
+    #[serde(default = "guest_door_file")]
+    pub guest_door_file: PathBuf,
     /// The gateway's guests-only site, for guests who come in over WebRTC
     /// (crate::web_guests).
     #[serde(default = "guests_socket")]
@@ -68,6 +72,9 @@ fn data_dir() -> PathBuf {
 }
 fn guests_file() -> PathBuf {
     PathBuf::from("/run/zoomriya-link/guests.json")
+}
+fn guest_door_file() -> PathBuf {
+    PathBuf::from("/run/zoomriya-connect/guest-door")
 }
 fn guests_socket() -> PathBuf {
     PathBuf::from("/run/zoomriya-link/guests.sock")

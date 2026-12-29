@@ -23,7 +23,7 @@ ZOOMRIYA server to trust, break into, or switch off.
 | Away access is not wanted | Box Desktop › Remote access › off: home network only, at once |
 | A program on the laptop reaches the box | The laptop app listens on loopback only, answers only its two names, and needs a cookie set by a one-time link from the app |
 | A web page on the laptop rebinds DNS | Only `zoomriya.localhost:7480` and `zoomriyabox.localhost:7480` are answered |
-| Guests see family data | Their port (TCP 8443) serves the album viewer and its guest API only; the box checks this from outside through Tor |
+| Guests see family data | Their port (TCP 8443) is open only while the family has its own name and remote access is on. It serves the album viewer and its guest API only; the box checks this from outside through Tor |
 | A guest's browser asks for more than the album | Requests pass only to the gateway's guests-only site, and only to Photos' guest API; the link's code and its end date are checked there |
 | The Nostr servers watch or change messages | They see sealed messages from throwaway keys, under topics that change daily, and the addresses of the box and of the device or guest. A changed message does not open. A device's connection is checked against the keys from pairing, a guest's against the certificate inside the sealed messages |
 | A removed device, or a stranger, asks the box to connect | The offer is signed with the device's link key and the box checks its list: no answer. At most 40 offers a minute are answered |

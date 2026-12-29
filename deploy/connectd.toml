@@ -8,6 +8,9 @@ data_dir = "/data/zoomriya-connect"
 port = 443
 # Box Desktop's way in.
 api_socket = "/run/zoomriya-connect/api.sock"
+# There while the family has its own name and remote access is on: the box's
+# firewall opens the guests' port (TCP 8443) only then.
+guest_door_file = "/run/zoomriya-connect/guest-door"
 
 # Guests' browsers (guest links): the apps' gateway's guests-only site, and
 # the viewer page their links open. Then the public servers that pass on the

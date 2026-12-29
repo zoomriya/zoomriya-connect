@@ -42,7 +42,8 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 |---|---|
 | Where | TCP 8443, the same inside and out, so the name's IPv4 and IPv6 addresses share it |
 | What answers | The apps' gateway's guest-only site: `/photos/view/…`, its files, and Photos' guest API; every other address is "Not here" |
-| Opened by | connectd, asking the router (UPnP) while the family has its own name and remote access is on; closed when either goes |
+| Opened by | connectd, asking the router (UPnP) while the family has its own name and remote access is on; closed at once when either goes |
+| In the box's firewall | Open only during that time: connectd keeps `/run/zoomriya-connect/guest-door`, which the box's firewall follows |
 | Checked | By the box, from outside through Tor, as a stranger: the viewer answers, a family page does not. Box Desktop shows the result |
 | Links | Photos makes them through the port once the box has checked it, else with the viewer page (`/zoomriya/guests.json`) |
 

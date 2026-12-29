@@ -240,6 +240,7 @@ async fn set_away(State(ctx): State<Shared>, Json(r): Json<SetAway>) -> Response
     if let Err(e) = ctx.away.set(r.on) {
         return failed(e);
     }
+    ctx.guests.look_again();
     if !r.on
         && let Ok(mut reach) = ctx.reach.lock()
     {
@@ -269,6 +270,7 @@ async fn names(State(ctx): State<Shared>) -> Response {
 async fn set_names(State(ctx): State<Shared>, Json(s): Json<crate::names::Settings>) -> Response {
     match ctx.names.set(Some(s)) {
         Ok(()) => {
+            ctx.guests.look_again();
             info!("the family's own name was set");
             StatusCode::NO_CONTENT.into_response()
         }
@@ -278,7 +280,10 @@ async fn set_names(State(ctx): State<Shared>, Json(s): Json<crate::names::Settin
 
 async fn forget_names(State(ctx): State<Shared>) -> Response {
     match ctx.names.set(None) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            ctx.guests.look_again();
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => failed(e),
     }
 }
