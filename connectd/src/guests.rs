@@ -351,8 +351,13 @@ pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
                 Err(e) => debug!("{e:#}"),
             }
         }
+        // A router that does not answer takes seconds: a switch turned again
+        // meanwhile goes first, and the router is asked again later.
         if shut && asked {
-            close_door().await;
+            tokio::select! {
+                () = close_door() => {}
+                () = ctx.guests.wake.notified() => continue,
+            }
             asked = false;
             info!("the guests' door is closed");
         }
