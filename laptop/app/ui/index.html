@@ -29,6 +29,7 @@ button:disabled { opacity: .5; cursor: default; }
 #menu { position: absolute; right: 0; top: 40px; z-index: 1; padding: 6px; background: var(--menu); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px #0005; }
 #menu button { display: block; width: 100%; padding: 9px 14px; border: 0; border-radius: 7px; font-weight: 400; text-align: left; white-space: nowrap; }
 #menu button:hover, #menu button:focus-visible { background: var(--line); outline: 0; }
+footer { margin-top: 14px; font-size: 13px; color: var(--muted); }
 .error { color: var(--error); margin: 12px 0 0; min-height: 1.4em; }
 [hidden] { display: none !important; }
 </style>
@@ -52,6 +53,7 @@ button:disabled { opacity: .5; cursor: default; }
 	<p class="error" id="error" role="alert"></p>
 	<div class="end"><button class="primary" id="go" type="submit"></button></div>
 </form>
+<footer id="version"></footer>
 <script src="app.js"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ async function show() {
 	const info = await invoke('info');
 	words = info.words;
 	document.documentElement.lang = navigator.language.startsWith('fr') ? 'fr' : 'en';
+	$('version').textContent = `${words.version} ${info.version}`;
 	if (location.hash === '#main') {
 		for (const b of document.querySelectorAll('[data-press]')) b.textContent = b.dataset.press === 'open' ? words.open : words.open_desktop;
 		$('more').setAttribute('aria-label', words.more);

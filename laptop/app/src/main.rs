@@ -11,6 +11,7 @@
 //! | Pair with a box | While not paired. A window: the short code |
 //! | Unpair from this box | While paired. The system asks for the password first ([`confirm`]) |
 //! | Quit ZOOMRIYA Connect | |
+//! | Version … | This app's |
 //!
 //! A desktop that shows no tray icons (GNOME, as it comes) gets the same menu
 //! as a normal window, with the app's icon in the dock. As with any other app,
@@ -54,6 +55,9 @@ use zoomriya_laptop::{
     serve::{PORT, Server, Site},
     store::{Store, default_dir},
 };
+
+/// This app's version, as its installer has it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The browser server while the laptop is paired.
 struct Running {
@@ -216,7 +220,7 @@ fn show_window(app: &AppHandle, label: &str, title: &str) {
     let page = WebviewUrl::App(format!("index.html#{label}").into());
     if let Err(e) = WebviewWindowBuilder::new(app, label, page)
         .title(title)
-        .inner_size(440.0, if label == "main" { 300.0 } else { 340.0 })
+        .inner_size(440.0, if label == "main" { 330.0 } else { 370.0 })
         .resizable(false)
         .center()
         .build()
@@ -289,6 +293,7 @@ struct Info {
     paired: bool,
     status: String,
     connected: bool,
+    version: &'static str,
     words: &'static Words,
 }
 
@@ -300,6 +305,7 @@ async fn info(app: State<'_, Arc<App>>) -> Result<Info, String> {
         paired: app.paired(),
         status,
         connected,
+        version: VERSION,
         words: app.words,
     })
 }
@@ -381,7 +387,7 @@ fn main() -> std::process::ExitCode {
     if uninstalling {
         return uninstall_here();
     }
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "ZOOMRIYA Connect");
+    tracing::info!(version = VERSION, "ZOOMRIYA Connect");
     let words = words::for_this_laptop();
 
     // Opening the app again opens ZOOMRIYA from the copy already running.
@@ -416,6 +422,7 @@ fn main() -> std::process::ExitCode {
             let dir = default_dir()?;
             let status = MenuItem::with_id(app, "status", words.looking, false, None::<&str>)?;
             let pairing = MenuItem::with_id(app, "pair", words.pair, true, None::<&str>)?;
+            let version = format!("{} {VERSION}", words.version);
             let menu = Menu::with_items(
                 app,
                 &[
@@ -426,6 +433,8 @@ fn main() -> std::process::ExitCode {
                     &PredefinedMenuItem::separator(app)?,
                     &pairing,
                     &MenuItem::with_id(app, "quit", words.quit, true, None::<&str>)?,
+                    &PredefinedMenuItem::separator(app)?,
+                    &MenuItem::with_id(app, "version", version, false, None::<&str>)?,
                 ],
             )?;
             let mut tray = TrayIconBuilder::with_id("zoomriya")
