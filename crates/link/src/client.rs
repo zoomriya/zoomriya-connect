@@ -12,7 +12,8 @@
 //! | Introduced | Both sides tell each other their addresses in sealed messages on public servers ([`zoomriya_keys::meet`]), and punch. No Tor needed |
 //!
 //! Through the relay, iroh punches a direct path and moves to it without
-//! dropping the connection. For that, the public IPv4 address of this network
+//! dropping the connection. A direct path that was lost is looked for again at
+//! once ([`BACK`]). For punching, the public IPv4 address of this network
 //! is found while no direct path is up ([`zoomriya_punch`]).
 
 use std::{
@@ -119,6 +120,18 @@ pub enum Trouble {
     Path,
 }
 
+/// A direct path was lost (this device or the box stood still, or the network
+/// changed): the waits before each try to get one again. iroh by itself looks
+/// once a minute, and until then everything goes through Tor.
+const BACK: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+];
+/// How long a direct path gets to come up once the box was asked.
+const COMES_BACK: Duration = Duration::from_secs(5);
+
 /// After a failed try, the wait before the next, doubling up to the last.
 const RETRY: [Duration; 4] = [
     Duration::from_secs(1),
@@ -195,6 +208,33 @@ fn learn(known: &Mutex<Known>, on_change: &OnChange, f: impl FnOnce(&mut Known))
         *k = before;
     }
     saved
+}
+
+/// Gets a lost direct path back. iroh looks for one the moment another
+/// connection to the same box opens, and uses what it finds for every
+/// connection: this opens one, which carries nothing, and closes it again.
+async fn back_to_direct(
+    ep: Endpoint,
+    to: EndpointAddr,
+    mut path: tokio::sync::watch::Receiver<Path>,
+) {
+    for wait in BACK {
+        tokio::time::sleep(wait).await;
+        if *path.borrow() != Path::Relay {
+            return;
+        }
+        match tokio::time::timeout(CONNECT, ep.connect(to.clone(), LINK_ALPN)).await {
+            Ok(Ok(asking)) => {
+                let _ = tokio::time::timeout(COMES_BACK, async {
+                    drop(path.wait_for(|p| *p != Path::Relay).await);
+                })
+                .await;
+                asking.close(0u32.into(), b"bye");
+            }
+            Ok(Err(e)) => debug!("no direct path yet: {e:#}"),
+            Err(_) => debug!("no direct path yet: the box did not answer"),
+        }
+    }
 }
 
 impl Client {
@@ -327,14 +367,26 @@ impl Client {
     /// Follows `conn`'s paths into [`Self::path`] until it closes.
     fn watch_path(&self, conn: Connection) {
         let path = self.path.clone();
+        let ep = self.ep.clone();
+        let (box_key, known) = (self.box_key, self.known.clone());
         tokio::spawn(async move {
             use futures::StreamExt;
+            // Dropped with the connection: the tries end too.
+            let mut back = tokio::task::JoinSet::new();
             let mut paths = conn.paths_stream();
             while let Some(list) = paths.next().await {
                 let direct = list.iter().any(|p| p.is_selected() && p.is_ip());
                 let now = if direct { Path::Direct } else { Path::Relay };
-                if path.send_replace(now) != now {
+                let before = path.send_replace(now);
+                if before != now {
                     info!(path = now.as_str(), "the connection's path");
+                }
+                if (before, now) == (Path::Direct, Path::Relay) {
+                    back.abort_all();
+                    let addrs = known.lock().map(|k| k.addrs.clone()).unwrap_or_default();
+                    let to =
+                        EndpointAddr::from_parts(box_key, addrs.into_iter().map(TransportAddr::Ip));
+                    back.spawn(back_to_direct(ep.clone(), to, path.subscribe()));
                 }
             }
             path.send_replace(Path::Down);

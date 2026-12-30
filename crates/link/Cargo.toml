@@ -28,6 +28,7 @@ zoomriya-proto.workspace = true
 zoomriya-punch.workspace = true
 
 [dev-dependencies]
+iroh-relay = { workspace = true, features = ["server"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
