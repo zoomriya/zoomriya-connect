@@ -73,12 +73,6 @@ impl Seen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocketLost;
 
-/// This network's public IPv4 address, whatever port the router uses.
-pub async fn outside() -> Option<Ipv4Addr> {
-    let votes = Looker::default().ask(Way::Beside).await.ok()?;
-    most_seen(&votes)
-}
-
 /// How the internet sees a new port of this machine, and how many answered.
 /// For checks by hand: whether the port is the same for every destination,
 /// not which one iroh's own gets.

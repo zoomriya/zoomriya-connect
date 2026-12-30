@@ -1,8 +1,10 @@
-//! The secret the box shares with its paired devices, by which they are
-//! introduced to each other on public servers ([`crate::meet`]): 32 random
-//! bytes the box makes once and gives each device at pairing. From it and the
-//! day come the place to meet and the key that seals what is said there, so
-//! only paired devices can find it or read it.
+//! The secret the box shares with a paired device, by which they are
+//! introduced to each other on public servers ([`crate::meet`]). The box makes
+//! 32 random bytes once and never gives them away: each device gets a secret
+//! of its own made from them and its link key ([`MeetSecret::for_device`]), at
+//! pairing. From it and the day come the place to meet and the key that seals
+//! what is said there, so only that device and the box can find it or read it.
+//! A device taken off the list learns nothing about the others.
 
 use data_encoding::BASE64URL_NOPAD;
 use hkdf::Hkdf;
@@ -59,6 +61,14 @@ impl MeetSecret {
         Ok(Self(b.try_into().map_err(|_| KeyError::Malformed)?))
     }
 
+    /// The secret of the device with this link key, from the box's own.
+    #[must_use]
+    pub fn for_device(&self, link: &iroh_base::PublicKey) -> Self {
+        let mut info = b"zoomriya meet device v1\0".to_vec();
+        info.extend_from_slice(link.as_bytes());
+        Self(self.derive(&info))
+    }
+
     fn derive(&self, info: &[u8]) -> [u8; 32] {
         let mut out = [0u8; 32];
         Hkdf::<Sha256>::new(None, &self.0)
@@ -84,6 +94,15 @@ impl MeetSecret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_device_has_its_own() {
+        let s = MeetSecret::from_bytes([7; 32]);
+        let link = |n| iroh_base::SecretKey::from_bytes(&[n; 32]).public();
+        assert_eq!(s.for_device(&link(1)), s.for_device(&link(1)));
+        assert_ne!(s.for_device(&link(1)), s.for_device(&link(2)));
+        assert_ne!(s.for_device(&link(1)), s);
+    }
 
     #[test]
     fn the_place_to_meet_moves_every_day() {

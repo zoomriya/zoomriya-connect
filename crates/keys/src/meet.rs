@@ -6,10 +6,10 @@
 //! | [`Offer`], from the device | Derived from the meet secret and the day | With a key from the meet secret | Signed with the device's link key, for this box |
 //! | [`Answer`], from the box | Random, named in the offer | The same key, tied to that topic | |
 //!
-//! Only the box and its paired devices have the meet secret, so nobody
-//! else can find, read or write either. A device taken off the list still has
-//! it, so the box checks the signature and its list; and connecting needs the
-//! link key all the same.
+//! Each device has its own meet secret, which only the box knows too
+//! ([`MeetSecret::for_device`]), so nobody else can find, read or write
+//! either. The box checks the signature and its list as well, and connecting
+//! needs the link key all the same.
 
 use std::net::SocketAddr;
 

@@ -170,8 +170,14 @@ impl Config {
         self.data_dir.join("guest.key")
     }
 
-    /// The file holding the secret by which the box and its devices are introduced.
+    /// The box's own secret for introductions: every device's is made from it.
     pub fn meet_secret(&self) -> PathBuf {
+        self.data_dir.join("meet-box.key")
+    }
+
+    /// The one secret earlier versions gave every device, until each has its
+    /// own.
+    pub fn shared_secret(&self) -> PathBuf {
         self.data_dir.join("meet.key")
     }
 }

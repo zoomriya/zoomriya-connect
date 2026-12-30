@@ -5,9 +5,10 @@
 use std::{
     collections::{HashMap, VecDeque},
     net::{IpAddr, SocketAddr, SocketAddrV4},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use tokio::sync::oneshot;
 use tracing::debug;
 use zoomriya_proto::addrs::is_public;
 
@@ -17,13 +18,19 @@ use crate::{
     judge,
 };
 
-/// Whom to ask: looked up once by name, then given to [`Own::new`].
-pub use crate::servers::known;
+/// How soon to see whether the names have been looked up.
+const NAMES_AGAIN: Duration = Duration::from_millis(100);
 
 /// Asks for one socket. Does no reading or writing itself.
 #[derive(Default)]
 pub struct Own {
     servers: Vec<SocketAddrV4>,
+    /// Whether `servers` come from looking the public ones up by name, again
+    /// before every look: the first time the internet may not be there yet,
+    /// and their addresses change.
+    by_name: bool,
+    /// The names being looked up now.
+    names: Option<oneshot::Receiver<Vec<SocketAddrV4>>>,
     open: HashMap<SocketAddrV4, Question>,
     /// Those that answered in the last look.
     good: VecDeque<SocketAddrV4>,
@@ -43,7 +50,15 @@ impl std::fmt::Debug for Own {
 }
 
 impl Own {
-    /// Starts looking at the first [`Self::poll`].
+    /// Asks the public servers. Needs tokio.
+    pub fn public() -> Self {
+        Self {
+            by_name: true,
+            ..Self::default()
+        }
+    }
+
+    /// Asks `servers`. Starts looking at the first [`Self::poll`].
     pub fn new(servers: Vec<SocketAddrV4>) -> Self {
         Self {
             servers,
@@ -65,7 +80,8 @@ impl Own {
     /// again at the latest.
     pub fn poll(&mut self, now: Instant, port: u16) -> (Vec<(SocketAddrV4, Vec<u8>)>, Instant) {
         let mut out = Vec::new();
-        if !self.looking && self.next_look.is_none_or(|t| now >= t) {
+        let due = !self.looking && self.next_look.is_none_or(|t| now >= t);
+        if due && self.names_ready() {
             self.looking = true;
             self.votes.clear();
             self.good.clear();
@@ -98,7 +114,36 @@ impl Own {
                 .flatten()
                 .min()
         };
+        // While names are looked up, soon again.
+        let wake = if self.names.is_some() {
+            Some(now + NAMES_AGAIN)
+        } else {
+            wake
+        };
         (out, wake.unwrap_or(now + WAIT).max(now))
+    }
+
+    /// Looks the servers up by name if they come from that; whether they are
+    /// known now. Without an answer, the earlier addresses are asked again.
+    fn names_ready(&mut self) -> bool {
+        if !self.by_name {
+            return true;
+        }
+        let Some(names) = &mut self.names else {
+            let (found, names) = oneshot::channel();
+            tokio::spawn(async move {
+                let _ = found.send(crate::servers::known().await);
+            });
+            self.names = Some(names);
+            return false;
+        };
+        match names.try_recv() {
+            Ok(found) if !found.is_empty() => self.servers = found,
+            Err(oneshot::error::TryRecvError::Empty) => return false,
+            _ => {}
+        }
+        self.names = None;
+        true
     }
 
     fn ask(&mut self, server: SocketAddrV4, out: &mut Vec<(SocketAddrV4, Vec<u8>)>) {
@@ -139,5 +184,41 @@ impl Own {
             self.good.push_back(from);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With no server known, as when the box starts before the internet is
+    /// there, the names are looked up again at every look.
+    #[tokio::test]
+    async fn names_are_looked_up_again() {
+        let mut o = Own::public();
+        let t = Instant::now();
+        for look in 0..3 {
+            let now = t + look * (RETRY + WAIT);
+            o.poll(now, 5000);
+            assert!(o.names.is_some(), "look {look}");
+            // Nothing found.
+            let (found, names) = oneshot::channel();
+            found.send(Vec::new()).expect("sent");
+            o.names = Some(names);
+            o.poll(now, 5000);
+            assert!(o.names.is_none() && o.looked());
+        }
+        // The internet is back, and the servers are asked.
+        let now = t + 3 * (RETRY + WAIT);
+        o.poll(now, 5000);
+        let (found, names) = oneshot::channel();
+        let server: SocketAddrV4 = "81.2.69.142:3478".parse().expect("address");
+        found.send(vec![server]).expect("sent");
+        o.names = Some(names);
+        let (asked, _) = o.poll(now, 5000);
+        assert_eq!(
+            asked.iter().map(|(to, _)| *to).collect::<Vec<_>>(),
+            [server]
+        );
     }
 }

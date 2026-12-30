@@ -37,7 +37,7 @@ ZOOMRIYA server to trust, break into, or switch off.
 | Box key (Ed25519) | The box | Never; devices pin its public half |
 | Device's link key (Ed25519) | The device | Never |
 | Device key (P-256) | The device; the keychain or secure hardware later | Never; it vouches for the link key at pairing |
-| Meet secret | The box and paired devices | Given at pairing, inside the encrypted pairing connection |
+| Secret for introductions | The box, and each paired device its own | Made for that device from the box's own secret; given at pairing, inside the encrypted connection. A removed device's opens nothing |
 | Guest key (X25519) | The box | Never; guest links carry its public half |
 | Onion service key | The box (`tor/`) | Never |
 | Own name's DNS key (TSIG) | The box (`names.json`, connectd only) | Never; Box Desktop never shows it again |

@@ -29,16 +29,16 @@ use std::{
 use anyhow::Result;
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use tokio::sync::{broadcast, mpsc, watch};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use zoomriya_keys::{
     PublicKey,
     meet::{Answer, Offer},
-    secret::{MAX_ADDRS, day},
+    secret::{MAX_ADDRS, MeetSecret, day},
 };
 use zoomriya_proto::addrs::is_public;
 use zoomriya_punch::{Seen, counter::Counter, opening};
 
-use crate::daemon::Ctx;
+use crate::{daemon::Ctx, devices::Device};
 
 /// How often the box looks whether it still has to listen.
 const LOOK: Duration = Duration::from_secs(5);
@@ -77,13 +77,68 @@ impl Default for Hub {
     }
 }
 
-/// `topic` for yesterday, today and tomorrow: another clock, or midnight in
-/// between.
-pub fn three_days(topic: impl Fn(u64) -> String) -> Vec<String> {
-    let today = day(crate::now());
-    [today.saturating_sub(1), today, today + 1]
-        .map(topic)
-        .to_vec()
+/// `topic` for today, and near midnight for yesterday or tomorrow too: the
+/// other side's clock may be off by [`CLOCK`], and topics are looked at every
+/// few minutes only.
+pub fn topics(topic: impl Fn(u64) -> String) -> Vec<String> {
+    let now = crate::now();
+    let mut days = [now.saturating_sub(CLOCK + 600), now, now + CLOCK + 600]
+        .map(day)
+        .to_vec();
+    days.dedup();
+    days.into_iter().map(topic).collect()
+}
+
+/// Whether a paired device still knows only the secret all once shared. Once
+/// none does, that secret is thrown away: a device taken off the list may
+/// have it.
+fn shared_secret(ctx: &Ctx, paired: &[Device]) -> Option<MeetSecret> {
+    let mut shared = ctx.shared_secret.lock().ok()?;
+    if shared.is_some() && paired.iter().all(|d| d.own_secret) {
+        match crate::files::remove(&ctx.cfg.shared_secret()) {
+            Ok(()) => {
+                *shared = None;
+                info!("every device has its own secret for introductions");
+            }
+            Err(e) => warn!("the earlier secret for introductions: {e:#}"),
+        }
+        return None;
+    }
+    shared.clone()
+}
+
+/// Where paired devices may ask for the box now.
+fn device_topics(ctx: &Ctx) -> Vec<String> {
+    let paired = ctx.devices.all();
+    let mut all = Vec::new();
+    for d in &paired {
+        let secret = ctx.meet_secret.for_device(&d.link.0);
+        all.extend(topics(|day| secret.meet_topic(day)));
+    }
+    if let Some(shared) = shared_secret(ctx, &paired) {
+        all.extend(topics(|day| shared.meet_topic(day)));
+    }
+    all
+}
+
+/// Opens an offer from a paired device, with the secret it was sealed with.
+/// A device can speak only for itself.
+fn open_offer(ctx: &Ctx, sealed: &str) -> Option<(Offer, Device, MeetSecret)> {
+    let paired = ctx.devices.all();
+    let box_key = ctx.box_key.public();
+    let open = |secret: &MeetSecret| Offer::open(sealed, secret, &box_key).ok();
+    for d in &paired {
+        let secret = ctx.meet_secret.for_device(&d.link.0);
+        if let Some(offer) = open(&secret) {
+            return (offer.device == d.link.0).then(|| (offer, d.clone(), secret));
+        }
+    }
+    let shared = shared_secret(ctx, &paired)?;
+    let offer = open(&shared)?;
+    let device = paired
+        .into_iter()
+        .find(|d| d.link.0 == offer.device && !d.own_secret)?;
+    Some((offer, device, shared))
 }
 
 /// Stays on the public servers whenever somebody may ask for the box.
@@ -93,8 +148,8 @@ pub async fn keep(ctx: Arc<Ctx>) {
     let mut servers: Option<tokio::task::JoinSet<()>> = None;
     loop {
         let mut wanted = guests.borrow_and_update().clone();
-        if ctx.away.on() && !ctx.devices.all().is_empty() {
-            wanted.extend(three_days(|d| ctx.meet_secret.meet_topic(d)));
+        if ctx.away.on() {
+            wanted.extend(device_topics(&ctx));
         }
         let any = !wanted.is_empty();
         topics.send_if_modified(|t| {
@@ -157,11 +212,7 @@ pub async fn devices(ctx: Arc<Ctx>, ep: Endpoint) {
         if !gate.new_offer(&sealed) {
             continue;
         }
-        let Ok(offer) = Offer::open(&sealed, &ctx.meet_secret, &ctx.box_key.public()) else {
-            continue;
-        };
-        let Some(device) = ctx.devices.by_link(&offer.device) else {
-            debug!("an offer from a device that is not on the list");
+        let Some((offer, device, secret)) = open_offer(&ctx, &sealed) else {
             continue;
         };
         if !ctx.away.on() || offer.time.abs_diff(crate::now()) > CLOCK {
@@ -180,7 +231,7 @@ pub async fn devices(ctx: Arc<Ctx>, ep: Endpoint) {
         );
         let (ctx, ep, counter) = (ctx.clone(), ep.clone(), counter.clone());
         knocks.spawn(async move {
-            if let Err(e) = answer(&ctx, &ep, &counter, offer).await {
+            if let Err(e) = answer(&ctx, &ep, &counter, offer, &secret).await {
                 warn!("answering {}: {e:#}", device.name);
             }
         });
@@ -188,7 +239,13 @@ pub async fn devices(ctx: Arc<Ctx>, ep: Endpoint) {
 }
 
 /// Sends towards the device, and tells it where the box is.
-async fn answer(ctx: &Ctx, ep: &Endpoint, counter: &Counter, offer: Offer) -> Result<()> {
+async fn answer(
+    ctx: &Ctx,
+    ep: &Endpoint,
+    counter: &Counter,
+    offer: Offer,
+    secret: &MeetSecret,
+) -> Result<()> {
     let mut to = public(offer.addrs);
     // Behind a strict router, the one address the port is found for.
     let v4 = to.iter().find_map(|a| match a {
@@ -239,7 +296,7 @@ async fn answer(ctx: &Ctx, ep: &Endpoint, counter: &Counter, offer: Offer) -> Re
         addrs: ours(ctx, ep),
         guessed: ports.into_iter().map(SocketAddr::V4).collect(),
     }
-    .seal(&ctx.meet_secret, &offer.answer)?;
+    .seal(secret, &offer.answer)?;
     let _ = ctx
         .meet
         .out
@@ -334,6 +391,73 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zoomriya_keys::{SecretKey, meet::new_topic};
+
+    fn device(link: &SecretKey, own_secret: bool) -> serde_json::Value {
+        let key = link.public().to_z32();
+        serde_json::json!({ "id": key[..6], "name": "Phone", "device_key": "x",
+            "link": key, "paired_at": 1, "own_secret": own_secret })
+    }
+
+    fn ctx(devices: &[serde_json::Value], shared: &MeetSecret) -> (tempfile::TempDir, Ctx) {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(
+            dir.path().join("devices.json"),
+            serde_json::json!({ "devices": devices }).to_string(),
+        )
+        .expect("devices");
+        std::fs::write(dir.path().join("meet.key"), shared.to_bytes()).expect("shared");
+        let cfg = crate::config::Config {
+            data_dir: dir.path().into(),
+            ..Default::default()
+        };
+        (dir, Ctx::open(cfg).expect("ctx"))
+    }
+
+    fn offer(ctx: &Ctx, link: &SecretKey, secret: &MeetSecret) -> String {
+        let offer = Offer {
+            time: 1,
+            device: link.public(),
+            addrs: Vec::new(),
+            guessed: Vec::new(),
+            answer: new_topic().expect("topic"),
+        };
+        offer
+            .seal(secret, link, &ctx.box_key.public())
+            .expect("seal")
+    }
+
+    /// Devices from before go on with the secret all shared until they have
+    /// their own; then it is gone, also for a device that was removed.
+    #[test]
+    fn the_shared_secret_goes_once_nobody_needs_it() {
+        let [old, new, removed] = [1, 2, 3].map(|n| SecretKey::from_bytes(&[n; 32]));
+        let shared = MeetSecret::from_bytes([9; 32]);
+        let (dir, ctx) = ctx(&[device(&old, false), device(&new, true)], &shared);
+        let own = |k: &SecretKey| ctx.meet_secret.for_device(&k.public());
+        let opens = |sealed: String| open_offer(&ctx, &sealed).map(|(o, _, _)| o.device);
+        assert_eq!(opens(offer(&ctx, &new, &own(&new))), Some(new.public()));
+        assert_eq!(opens(offer(&ctx, &old, &own(&old))), Some(old.public()));
+        assert_eq!(opens(offer(&ctx, &old, &shared)), Some(old.public()));
+        // Not for one that has its own, one that was removed, or another's.
+        assert_eq!(opens(offer(&ctx, &new, &shared)), None);
+        assert_eq!(opens(offer(&ctx, &removed, &shared)), None);
+        assert_eq!(opens(offer(&ctx, &removed, &own(&removed))), None);
+        assert_eq!(opens(offer(&ctx, &old, &own(&new))), None);
+        let today = shared.meet_topic(day(crate::now()));
+        assert!(device_topics(&ctx).contains(&today));
+
+        let id = old.public().to_z32()[..6].to_owned();
+        ctx.devices.has_own_secret(&id).expect("saved");
+        assert!(!device_topics(&ctx).contains(&today));
+        assert!(!dir.path().join("meet.key").exists());
+        assert_eq!(opens(offer(&ctx, &old, &shared)), None);
+        assert_eq!(opens(offer(&ctx, &old, &own(&old))), Some(old.public()));
+        // A removed device's own place is not looked at either.
+        ctx.devices.remove(&id).expect("saved");
+        let left = topics(|d| own(&new).meet_topic(d));
+        assert_eq!(device_topics(&ctx), left);
+    }
 
     #[test]
     fn copies_and_floods_stop_at_the_gate() {

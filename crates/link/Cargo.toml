@@ -27,5 +27,8 @@ zoomriya-meet.workspace = true
 zoomriya-proto.workspace = true
 zoomriya-punch.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

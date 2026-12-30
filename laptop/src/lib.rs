@@ -18,9 +18,9 @@ pub mod trust;
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use tracing::info;
+use tracing::{info, warn};
 pub use zoomriya_link::{
-    client::{Client, Trouble},
+    client::{Client, Known, Trouble},
     pair::PairError,
     use_crypto,
 };
@@ -109,25 +109,29 @@ pub async fn client(store: &Store) -> Result<Arc<Client>> {
     let (ep, relay) = endpoint(store, &paired).await?;
     let s = store.clone();
     let key = paired.key;
-    let secret_text = paired.meet_secret.clone();
-    let onion = paired.onion.clone();
-    let meet_secret = paired
-        .meet_secret
-        .as_deref()
-        .and_then(|r| zoomriya_keys::secret::MeetSecret::from_b64(r).ok());
+    let known = Known {
+        meet_secret: paired
+            .meet_secret
+            .as_deref()
+            .and_then(|r| zoomriya_keys::secret::MeetSecret::from_b64(r).ok()),
+        addrs: paired.addrs,
+        onion: paired.onion,
+    };
     Ok(Arc::new(Client::new(
         ep,
-        paired.key.0,
-        paired.addrs,
-        meet_secret,
+        key.0,
+        known,
         relay,
-        Arc::new(move |addrs| {
-            let _ = s.save_paired(&PairedBox {
+        Arc::new(move |known| {
+            let saved = s.save_paired(&PairedBox {
                 key,
-                addrs: addrs.to_vec(),
-                meet_secret: secret_text.clone(),
-                onion: onion.clone(),
+                addrs: known.addrs.clone(),
+                meet_secret: known.meet_secret.as_ref().map(|m| m.to_b64()),
+                onion: known.onion.clone(),
             });
+            saved
+                .map_err(|e| warn!("keeping what the box said: {e:#}"))
+                .is_ok()
         }),
     )))
 }
@@ -304,10 +308,12 @@ pub async fn check_nostr(store: &Store) -> Result<(Result<String>, Option<zoomri
     let client = Client::new(
         ep,
         paired.key.0,
-        Vec::new(),
-        Some(meet_secret),
+        Known {
+            meet_secret: Some(meet_secret),
+            ..Known::default()
+        },
         None,
-        Arc::new(|_| {}),
+        Arc::new(|_| true),
     );
     let r = client.check_introduced().await;
     client.close().await;

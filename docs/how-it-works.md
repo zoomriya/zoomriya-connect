@@ -34,7 +34,6 @@ The app tries every way at once; the first to answer carries the data.
 | Remembered addresses | Where the box was last time | Most days, when nothing changed |
 | An introduction | The app and the box tell each other their addresses in sealed messages on public Nostr servers, then send to each other at once | When the home's address changed, and through most routers |
 | Direct over IPv6 | The box's own lasting IPv6 address | Homes and networks with IPv6 |
-| A port the router opened | The box asks the router itself (UPnP, NAT-PMP, PCP) | Homes with their own IPv4 address |
 | The box's own relay, through Tor | The box runs an iroh relay behind a Tor onion service | Always, from anywhere: the last resort |
 
 Through the relay, iroh keeps punching for a direct path and moves the

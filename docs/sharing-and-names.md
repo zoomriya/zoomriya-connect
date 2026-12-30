@@ -9,9 +9,8 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 
 | Home | Guest link |
 |---|---|
-| With the family's own name, the router opened the guest port | ✅ `https://share.home.<domain>:8443/photos/view/<code>`, from anywhere |
-| The same over IPv6 | ✅ For guests with IPv6, once the router's IPv6 firewall lets TCP 8443 in |
-| Without an own name, or the router refused the port | ✅ `https://guest.zoomriya.app/#<box's guest key>.<code>`: the guest's browser connects directly to the box |
+| With the family's own name, once the router's IPv6 firewall lets TCP 8443 in | ✅ `https://share.home.<domain>:8443/photos/view/<code>`, for guests with IPv6 |
+| Otherwise | ✅ `https://guest.zoomriya.app/#<box's guest key>.<code>`: the guest's browser connects directly to the box |
 | Remote access is off | Works at home only |
 
 ### Directly from the guest's browser
@@ -32,6 +31,7 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 
 | Limit | |
 |---|---|
+| The guest key | Changes once Photos has no guest link left, so an old link no longer says where to ask |
 | When the box listens | Only while a guest link is on and remote access is on |
 | Guests at once | 40 new connections a minute; an offer is answered once, and within 15 minutes |
 | Who keeps a place | 24 guests at once. A guest whose link does not open goes after 30 seconds, and first when every place is taken |
@@ -40,10 +40,10 @@ see the albums shared with them in Photos' album viewer, and nothing else.
 
 | The guest port | |
 |---|---|
-| Where | TCP 8443, the same inside and out, so the name's IPv4 and IPv6 addresses share it |
+| Where | TCP 8443 on the box, over IPv6 |
 | What answers | The apps' gateway's guest-only site: `/photos/view/…`, its files, and Photos' guest API; every other address is "Not here" |
-| Opened by | connectd, asking the router (UPnP) while the family has its own name and remote access is on; closed at once when either goes |
-| In the box's firewall | Open only during that time: connectd keeps `/run/zoomriya-connect/guest-door`, which the box's firewall follows |
+| On the router | Never asked for; the family lets it in, if they want it |
+| In the box's firewall | Open only while the family has its own name and remote access is on: connectd keeps `/run/zoomriya-connect/guest-door`, which the box's firewall follows |
 | Checked | By the box, from outside through Tor, as a stranger: the viewer answers, a family page does not. Box Desktop shows the result |
 | Links | Photos makes them through the port once the box has checked it, else with the viewer page (`/zoomriya/guests.json`) |
 
@@ -65,7 +65,7 @@ provider's own API.
 
 | What the box does | How often |
 |---|---|
-| Points `home.` and `share.home.` at addresses that reach the box: the lasting IPv6 addresses (AAAA), and the IPv4 address only when the router opened a port and there is one router (A); TTL 60 s | When they change |
+| Points `home.` and `share.home.` at addresses that reach the box: the lasting IPv6 addresses (AAAA); TTL 60 s | When they change |
 | Gets the certificate for both names from Let's Encrypt, proved through the DNS check; the key is made on the box | When missing or under 30 days left; after a failure, 6 hours later |
 | Shows the CAA record that limits certificates to the box's Let's Encrypt account | Once it has an account |
 | Reads the public certificate logs for certificates it did not ask for, and warns in Box Desktop | Daily |

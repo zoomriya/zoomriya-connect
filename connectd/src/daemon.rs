@@ -6,11 +6,12 @@
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use tracing::{info, warn};
-use zoomriya_keys::{SecretKey, secret::MeetSecret};
+use zoomriya_keys::{SecretKey, guest::GuestKey, secret::MeetSecret};
 
 use crate::{
     away::Away,
@@ -35,19 +36,22 @@ pub struct Ctx {
     pub devices: Arc<Devices>,
     /// Live connections, while the link runs.
     pub live: Mutex<Option<Live>>,
-    /// The secret for introductions.
+    /// The box's own secret for introductions: every device's is made from it
+    /// ([`MeetSecret::for_device`]).
     pub meet_secret: MeetSecret,
+    /// The one secret earlier versions gave every device, while any device
+    /// still has no other.
+    pub shared_secret: Mutex<Option<MeetSecret>>,
     /// The box's guest key, in every guest link.
-    pub guest_key: zoomriya_keys::guest::GuestKey,
+    guest_key: Mutex<GuestKey>,
     /// What the box knows about being reached from away.
     pub reach: Mutex<Reach>,
-    /// Whether the box needs its public IPv4 address found, for punching:
-    /// remote access is on and the router opened no port.
-    pub punch: tokio::sync::watch::Sender<bool>,
-    /// That address, as STUN servers saw it.
+    /// The box's public IPv4 address, as STUN servers saw it.
     pub seen: tokio::sync::watch::Sender<Option<Seen>>,
-    /// The box's onion address, once its relay runs behind it.
-    pub onion: Mutex<Option<String>>,
+    /// Tor, while remote access is on.
+    tor: Mutex<Option<Tor>>,
+    /// The box's onion address, once known. It never changes.
+    pub onion: Arc<Mutex<Option<String>>>,
     /// Whether devices may reach the box away from home.
     pub away: Away,
     /// The family's own name.
@@ -74,11 +78,12 @@ impl Ctx {
             devices: Arc::new(Devices::open(&crate::link::devices_file(&cfg.data_dir))?),
             live: Mutex::new(None),
             meet_secret: crate::files::meet_secret(&cfg.meet_secret())?,
-            guest_key: crate::files::guest_key(&cfg.guest_key())?,
+            shared_secret: Mutex::new(crate::files::existing_secret(&cfg.shared_secret())?),
+            guest_key: Mutex::new(crate::files::guest_key(&cfg.guest_key())?),
             reach: Mutex::default(),
-            punch: tokio::sync::watch::Sender::new(false),
             seen: tokio::sync::watch::Sender::new(None),
-            onion: Mutex::default(),
+            tor: Mutex::default(),
+            onion: Arc::default(),
             away: Away::open(&cfg.away_file())?,
             names: Arc::new(Names::open(&cfg.names_file())?),
             guests: Guests::default(),
@@ -86,30 +91,48 @@ impl Ctx {
             cfg,
         })
     }
+
+    /// Tor, if it runs now.
+    pub fn tor(&self) -> Option<Tor> {
+        self.tor.lock().ok().and_then(|t| t.clone())
+    }
+
+    fn set_tor(&self, tor: Option<Tor>) {
+        if let Ok(mut t) = self.tor.lock() {
+            *t = tor;
+        }
+    }
+
+    /// The box's guest key.
+    pub fn guest_key(&self) -> GuestKey {
+        self.guest_key
+            .lock()
+            .map(|k| k.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    /// Makes a new guest key: whoever had an earlier guest link learns
+    /// nothing more about the box. Only when no link is left: those out there
+    /// hold the old one.
+    pub fn renew_guest_key(&self) -> Result<()> {
+        let new = crate::files::new_guest_key(&self.cfg.guest_key())?;
+        *self.guest_key.lock().map_err(|e| anyhow::anyhow!("{e}"))? = new;
+        self.guests.look_again();
+        Ok(())
+    }
 }
 
 /// Runs the link until `stop` finishes, then closes it.
 pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
-    let (relay, tor) = if ctx.cfg.tor {
+    let mut tasks = tokio::task::JoinSet::new();
+    let relay = if ctx.cfg.tor {
         let relay =
             Relay::start(ctx.box_key.public(), ctx.devices.clone(), ctx.away.clone()).await?;
-        let tor = start_tor(&ctx).map_err(|e| warn!("Tor: {e:#}")).ok();
-        (Some(relay), tor)
+        tasks.spawn(keep_tor(ctx.clone(), relay.addr));
+        Some(relay)
     } else {
-        (None, None)
+        None
     };
-    let serve = |name: &str, to: SocketAddr| {
-        tor.as_ref().and_then(|t| {
-            t.serve(name, to)
-                .map_err(|e| warn!("the {name} onion service: {e:#}"))
-                .ok()
-        })
-    };
-    let onion = relay.as_ref().and_then(|r| serve("box-relay", r.addr));
-    let onion_address = onion.as_ref().map(|o| o.address.clone());
-    if let Ok(mut o) = ctx.onion.lock() {
-        o.clone_from(&onion_address);
-    }
     let link = Link::start(
         ctx.box_key.clone(),
         LinkConfig {
@@ -121,7 +144,7 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
             pairing_from_loopback: false,
             meet_secret: Some(ctx.meet_secret.clone()),
             relay: relay.as_ref().map(|r| r.url.clone()),
-            onion: onion_address,
+            onion: ctx.onion.clone(),
             away: ctx.away.clone(),
         },
         ctx.devices.clone(),
@@ -131,7 +154,7 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
         *l = Some(link.live.clone());
     }
     info!("link on");
-    let publishing = tokio::spawn(crate::reach::keep(
+    tasks.spawn(crate::reach::keep(
         ctx.clone(),
         link.router.endpoint().clone(),
     ));
@@ -139,18 +162,18 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
     // both sides punch.
     let mut punching = tokio::spawn(zoomriya_punch::keep(
         link.router.endpoint().clone(),
-        ctx.punch.subscribe(),
-        |needed| *needed,
+        ctx.away.subscribe(),
+        |on| *on,
         ctx.seen.clone(),
     ));
-    let meeting = tokio::spawn(crate::meet::keep(ctx.clone()));
-    let answering = tokio::spawn(crate::meet::devices(
+    tasks.spawn(crate::meet::keep(ctx.clone()));
+    tasks.spawn(crate::meet::devices(
         ctx.clone(),
         link.router.endpoint().clone(),
     ));
-    let naming = tokio::spawn(crate::names::keep(ctx.clone()));
-    let guests = tokio::spawn(crate::guests::keep(ctx.clone(), tor.clone()));
-    let web_guests = tokio::spawn(crate::web_guests::keep(ctx.clone()));
+    tasks.spawn(crate::names::keep(ctx.clone()));
+    tasks.spawn(crate::guests::keep(ctx.clone()));
+    tasks.spawn(crate::web_guests::keep(ctx.clone()));
     let mdns = announce(&ctx)
         .map_err(|e| warn!("announcing on the home network: {e:#}"))
         .ok();
@@ -159,13 +182,9 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
         () = stop => false,
         true = lost => true,
     };
-    publishing.abort();
     punching.abort();
-    meeting.abort();
-    answering.abort();
-    naming.abort();
-    guests.abort();
-    web_guests.abort();
+    tasks.shutdown().await;
+    ctx.set_tor(None);
     if let Some(m) = mdns {
         let _ = m.shutdown();
     }
@@ -174,7 +193,6 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
         *l = None;
     }
     link.router.shutdown().await.ok();
-    drop(onion);
     if let Some(r) = relay {
         r.stop().await;
     }
@@ -183,8 +201,43 @@ pub async fn run(ctx: Arc<Ctx>, stop: impl Future<Output = ()>) -> Result<()> {
     Ok(())
 }
 
-/// Tor, and the onion service in front of the relay. Tor joins the network
-/// in the background; the address is known at once.
+/// How soon Tor is started again when it could not start: turned off and on at
+/// once, the one before may still be letting go of its files.
+const TOR_AGAIN: Duration = Duration::from_secs(5);
+
+/// Runs Tor, with the onion service in front of the relay at `relay`, while
+/// remote access is on, and stops it while it is off.
+async fn keep_tor(ctx: Arc<Ctx>, relay: SocketAddr) {
+    let mut away = ctx.away.subscribe();
+    loop {
+        if away.wait_for(|on| *on).await.is_err() {
+            return;
+        }
+        let started = start_tor(&ctx).and_then(|t| Ok((t.serve("box-relay", relay)?, t)));
+        let (onion, tor) = match started {
+            Ok(s) => s,
+            Err(e) => {
+                warn!("Tor: {e:#}");
+                tokio::time::sleep(TOR_AGAIN).await;
+                continue;
+            }
+        };
+        if let Ok(mut o) = ctx.onion.lock() {
+            *o = Some(onion.address.clone());
+        }
+        ctx.set_tor(Some(tor));
+        ctx.guests.look_again();
+        let off = away.wait_for(|on| !*on).await.map(|_| ());
+        ctx.set_tor(None);
+        drop(onion);
+        if off.is_err() {
+            return;
+        }
+        info!("Tor stopped: remote access is off");
+    }
+}
+
+/// Tor. It joins the network in the background.
 fn start_tor(ctx: &Ctx) -> Result<Tor> {
     for dir in [ctx.cfg.tor_state(), ctx.cfg.tor_cache()] {
         std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;

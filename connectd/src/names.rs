@@ -5,7 +5,7 @@
 //!
 //! | Job | How | How often |
 //! |---|---|---|
-//! | The names' addresses | RFC 2136 update with the family's TSIG key: AAAA for the box's lasting IPv6 addresses, A only for an address that reaches the box (a port the router opened, one router) | When they change; TTL 60 s |
+//! | The names' addresses | RFC 2136 update with the family's TSIG key: AAAA for the box's lasting IPv6 addresses. No A: the home's IPv4 address is the router's, and the router is never asked to pass anything on | When they change; TTL 60 s |
 //! | The certificate | Let's Encrypt, proved through DNS: the TXT record by the same key, or through acme-dns | When missing, or under 30 days left |
 //! | Strangers' certificates | The public certificate logs, for any certificate for the names that the box did not ask for | Once a day |
 //!
@@ -16,7 +16,7 @@
 
 use std::{
     collections::BTreeSet,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail};
 use hickory_proto::rr::RecordType;
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt,
-    NewAccount, NewOrder, OrderStatus, RetryPolicy,
+    NewAccount, NewOrder, Order, OrderStatus, RetryPolicy,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -48,6 +48,11 @@ const RETRY_CERT: u64 = 6 * 3600;
 const WATCH: u64 = 24 * 3600;
 /// How long the authority's check records get to spread.
 const SPREAD: Duration = Duration::from_secs(30);
+/// Looks in a row without an address before the names lose theirs: just
+/// after a start, or a router's restart, the box has none for a while.
+const NO_ADDRESS: u32 = 5;
+/// How long the acme-dns server gets to answer.
+const ACME_DNS: Duration = Duration::from_secs(30);
 
 /// acme-dns: a server that holds only the certificate check's TXT record.
 /// The family points `_acme-challenge.home.<domain>` and
@@ -92,13 +97,37 @@ impl Settings {
         format!("share.home.{}", self.domain)
     }
 
-    /// Checks the settings, without sending anything.
+    /// The settings as they are used: people paste them with spaces, capitals
+    /// and a last dot.
+    #[must_use]
+    pub fn cleaned(mut self) -> Self {
+        let name = |s: &str| s.trim().trim_end_matches('.').to_ascii_lowercase();
+        self.domain = name(&self.domain);
+        self.dns.zone = name(&self.dns.zone);
+        for s in [
+            &mut self.dns.server,
+            &mut self.dns.key_name,
+            &mut self.dns.algorithm,
+            &mut self.dns.secret,
+        ] {
+            *s = s.trim().to_owned();
+        }
+        if let Some(a) = &mut self.acme_dns {
+            for s in [
+                &mut a.url,
+                &mut a.subdomain,
+                &mut a.username,
+                &mut a.password,
+            ] {
+                *s = s.trim().to_owned();
+            }
+        }
+        self
+    }
+
+    /// Checks the settings ([`Self::cleaned`]), without sending anything.
     pub fn check(&self) -> Result<()> {
-        let d = self
-            .domain
-            .trim()
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
+        let d = &self.domain;
         anyhow::ensure!(
             d.contains('.')
                 && d.split('.').all(|l| {
@@ -111,8 +140,7 @@ impl Settings {
             "{d} is not a domain"
         );
         anyhow::ensure!(
-            d == self.dns.zone.trim_end_matches('.')
-                || d.ends_with(&format!(".{}", self.dns.zone.trim_end_matches('.'))),
+            *d == self.dns.zone || d.ends_with(&format!(".{}", self.dns.zone)),
             "{d} is not in the zone {}",
             self.dns.zone
         );
@@ -165,8 +193,9 @@ impl Names {
     pub fn open(file: &Path) -> Result<Self> {
         let settings = match std::fs::read(file) {
             Ok(b) => Some(
-                serde_json::from_slice(&b)
-                    .with_context(|| format!("reading {}", file.display()))?,
+                serde_json::from_slice::<Settings>(&b)
+                    .with_context(|| format!("reading {}", file.display()))?
+                    .cleaned(),
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
@@ -184,8 +213,15 @@ impl Names {
         self.settings.lock().ok().and_then(|s| s.clone())
     }
 
-    /// Sets them (checked first), or forgets them with `None`.
+    /// Where the certificate is.
+    fn bundle(&self) -> PathBuf {
+        self.file.with_file_name("certificate").join("connect.pem")
+    }
+
+    /// Sets them (cleaned and checked first), or forgets them with `None`.
+    /// The certificate for names no longer used goes.
     pub fn set(&self, s: Option<Settings>) -> Result<()> {
+        let s = s.map(Settings::cleaned);
         match &s {
             Some(s) => {
                 s.check()?;
@@ -197,8 +233,12 @@ impl Names {
                 Err(e) => return Err(e.into()),
             },
         }
-        if let Ok(mut now) = self.settings.lock() {
-            *now = s;
+        let mut now = self.settings.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let same = matches!((&*now, &s), (Some(a), Some(b)) if a.domain == b.domain);
+        *now = s;
+        drop(now);
+        if !same {
+            crate::files::remove(&self.bundle())?;
         }
         if let Ok(mut st) = self.status.lock() {
             *st = NamesStatus::default();
@@ -219,21 +259,26 @@ impl Names {
     }
 }
 
-/// The addresses the names should have: only ones that reach the box.
-pub fn addresses(reach: &crate::reach::Reach) -> (Vec<Value>, Vec<Value>) {
-    let a = match (reach.port_mapped, reach.double_nat) {
-        (Some(SocketAddr::V4(m)), Some(false)) => vec![Value::A(*m.ip())],
-        _ => Vec::new(),
-    };
-    let aaaa = reach.ipv6.iter().map(|ip| Value::Aaaa(*ip)).collect();
-    (a, aaaa)
+/// The addresses the names should have.
+pub fn addresses(reach: &crate::reach::Reach) -> Vec<Value> {
+    reach.ipv6.iter().map(|ip| Value::Aaaa(*ip)).collect()
 }
 
-/// Days left on the bundle's certificate, if there is one and it reads.
-pub fn days_left(bundle: &Path, now: u64) -> Option<i64> {
+/// Days left on the bundle's certificate, if there is one, it reads and it is
+/// for all of `names`.
+pub fn days_left(bundle: &Path, now: u64, names: &[String]) -> Option<i64> {
     let pem = std::fs::read(bundle).ok()?;
     let (_, p) = x509_parser::pem::parse_x509_pem(&pem).ok()?;
     let cert = p.parse_x509().ok()?;
+    let san = cert.subject_alternative_name().ok()??;
+    let named = |n: &String| {
+        san.value.general_names.iter().any(|g| {
+            matches!(g, x509_parser::extensions::GeneralName::DNSName(d) if d.eq_ignore_ascii_case(n))
+        })
+    };
+    if !names.iter().all(named) {
+        return None;
+    }
     let until = cert.validity().not_after.timestamp();
     Some((until - now as i64).div_euclid(86_400))
 }
@@ -277,12 +322,16 @@ fn note_serial(data_dir: &Path, serial: String) -> Result<()> {
     )
 }
 
-async fn account(s: &Settings, data_dir: &Path) -> Result<Account> {
-    let file = data_dir.join(if s.staging {
+fn account_file(s: &Settings, data_dir: &Path) -> PathBuf {
+    data_dir.join(if s.staging {
         "acme-staging.json"
     } else {
         "acme.json"
-    });
+    })
+}
+
+async fn account(s: &Settings, data_dir: &Path) -> Result<Account> {
+    let file = account_file(s, data_dir);
     if let Ok(bytes) = std::fs::read(&file) {
         let creds: AccountCredentials = serde_json::from_slice(&bytes)?;
         return Ok(Account::builder()?.from_credentials(creds).await?);
@@ -308,15 +357,18 @@ async fn account(s: &Settings, data_dir: &Path) -> Result<Account> {
     Ok(account)
 }
 
-/// The CAA record allowing only this box's account.
-fn caa(account: &Account) -> String {
-    format!("0 issue \"letsencrypt.org; accounturi={}\"", account.id())
+/// The CAA record allowing only this box's account, once it has one.
+fn caa(s: &Settings, data_dir: &Path) -> Option<String> {
+    let saved = std::fs::read(account_file(s, data_dir)).ok()?;
+    let saved: serde_json::Value = serde_json::from_slice(&saved).ok()?;
+    let id = saved["id"].as_str()?;
+    Some(format!("0 issue \"letsencrypt.org; accounturi={id}\""))
 }
 
 async fn set_check(s: &Settings, name: &str, values: &[String]) -> Result<()> {
     if let Some(a) = &s.acme_dns {
         // acme-dns keeps the two newest values, so one each is enough.
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().timeout(ACME_DNS).build()?;
         for v in values {
             let r = client
                 .post(format!("{}/update", a.url.trim_end_matches('/')))
@@ -345,16 +397,32 @@ async fn set_check(s: &Settings, name: &str, values: &[String]) -> Result<()> {
         .await
 }
 
-/// Gets a certificate for both names and writes the bundle. Returns the
-/// CAA record for the account.
-async fn obtain(s: &Settings, data_dir: &Path) -> Result<String> {
+/// Gets a certificate for both names and writes the bundle.
+async fn obtain(s: &Settings, data_dir: &Path) -> Result<()> {
     let account = account(s, data_dir).await?;
-    let (home, share) = (s.home(), s.share());
-    let ids = [
-        Identifier::Dns(home.clone()),
-        Identifier::Dns(share.clone()),
-    ];
+    let ids = [s.home(), s.share()].map(Identifier::Dns);
     let mut order = account.new_order(&NewOrder::new(&ids)).await?;
+    let proved = prove(s, &mut order).await;
+    // The check's records go, whatever happened.
+    if s.acme_dns.is_none() {
+        for name in [s.home(), s.share()] {
+            if let Err(e) = set_check(s, &name, &[]).await {
+                warn!("removing the check's record for {name}: {e:#}");
+            }
+        }
+    }
+    proved?;
+    let key_pem = order.finalize().await?;
+    let chain_pem = order.poll_certificate(&RetryPolicy::default()).await?;
+    if let Some(sn) = serial(&chain_pem) {
+        note_serial(data_dir, sn)?;
+    }
+    write_bundle(&data_dir.join("certificate"), &chain_pem, &key_pem)
+}
+
+/// Shows Let's Encrypt, through DNS, that both names are the family's.
+async fn prove(s: &Settings, order: &mut Order) -> Result<()> {
+    let (home, share) = (s.home(), s.share());
     let mut wanted: Vec<(String, String)> = Vec::new();
     {
         let mut auths = order.authorizations();
@@ -395,30 +463,10 @@ async fn obtain(s: &Settings, data_dir: &Path) -> Result<String> {
         }
     }
     let status = order.poll_ready(&RetryPolicy::default()).await?;
-    // The check's records go, whatever happened.
-    if s.acme_dns.is_none() {
-        for name in [&home, &share] {
-            let _ = s
-                .dns
-                .replace(
-                    &format!("_acme-challenge.{name}"),
-                    RecordType::TXT,
-                    &[],
-                    TTL,
-                )
-                .await;
-        }
-    }
     if status != OrderStatus::Ready {
         bail!("Let's Encrypt's check ended {status:?}: are the names' TXT records reachable?");
     }
-    let key_pem = order.finalize().await?;
-    let chain_pem = order.poll_certificate(&RetryPolicy::default()).await?;
-    if let Some(sn) = serial(&chain_pem) {
-        note_serial(data_dir, sn)?;
-    }
-    write_bundle(&data_dir.join("certificate"), &chain_pem, &key_pem)?;
-    Ok(caa(&account))
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -487,33 +535,37 @@ pub async fn keep(ctx: Arc<Ctx>) {
     let names = ctx.names.clone();
     let data_dir = ctx.cfg.data_dir.clone();
     let bundle = data_dir.join("certificate").join("connect.pem");
-    let mut last: Option<(Settings, Vec<Value>, Vec<Value>)> = None;
+    let mut last: Option<(Settings, Vec<Value>)> = None;
+    let mut without = 0;
     let mut cert_after = 0u64;
     let mut watch_after = 0u64;
     loop {
         if let Some(s) = names.settings() {
             let now = crate::now();
+            let both = [s.home(), s.share()];
             names.update(|st| {
                 st.domain = Some(s.domain.clone());
                 st.home = Some(s.home());
                 st.share = Some(s.share());
-                st.certificate_days = days_left(&bundle, now);
+                st.certificate_days = days_left(&bundle, now, &both);
+                st.caa = caa(&s, &data_dir);
             });
             let reach = ctx.reach.lock().map(|r| r.clone()).unwrap_or_default();
-            let (a, aaaa) = addresses(&reach);
+            let aaaa = addresses(&reach);
+            without = if aaaa.is_empty() { without + 1 } else { 0 };
             let changed = last
                 .as_ref()
-                .is_none_or(|(ls, la, laaaa)| *ls != s || *la != a || *laaaa != aaaa);
-            if ctx.away.on() && changed && !(a.is_empty() && aaaa.is_empty() && last.is_none()) {
-                match set_records(&s, &a, &aaaa).await {
+                .is_none_or(|(ls, laaaa)| *ls != s || *laaaa != aaaa);
+            if ctx.away.on() && changed && (without == 0 || without >= NO_ADDRESS) {
+                match set_records(&s, &aaaa).await {
                     Ok(()) => {
                         info!(home = %s.home(), "the names' addresses changed");
                         names.update(|st| {
-                            st.records = a.iter().chain(&aaaa).map(ip).collect();
+                            st.records = aaaa.iter().map(ip).collect();
                             st.records_at = Some(now);
                             st.problem = None;
                         });
-                        last = Some((s.clone(), a, aaaa));
+                        last = Some((s.clone(), aaaa));
                     }
                     Err(e) => {
                         warn!("the names' records: {e:#}");
@@ -521,14 +573,20 @@ pub async fn keep(ctx: Arc<Ctx>) {
                     }
                 }
             }
-            let days = days_left(&bundle, now);
+            let days = days_left(&bundle, now, &both);
             if days.is_none_or(|d| d < RENEW_DAYS) && now >= cert_after {
                 match obtain(&s, &data_dir).await {
-                    Ok(caa) => {
+                    // Forgotten or changed meanwhile: not a certificate to serve.
+                    Ok(()) if names.settings().is_none_or(|n| n.domain != s.domain) => {
+                        if let Err(e) = crate::files::remove(&bundle) {
+                            warn!("{e:#}");
+                        }
+                    }
+                    Ok(()) => {
                         info!(home = %s.home(), "certificate");
                         names.update(|st| {
-                            st.caa = Some(caa);
-                            st.certificate_days = days_left(&bundle, crate::now());
+                            st.caa = caa(&s, &data_dir);
+                            st.certificate_days = days_left(&bundle, crate::now(), &both);
                             st.problem = None;
                         });
                     }
@@ -541,8 +599,7 @@ pub async fn keep(ctx: Arc<Ctx>) {
             }
             if now >= watch_after && days.is_some() {
                 watch_after = now + WATCH;
-                match strangers(&[s.home(), s.share()], &own_serials(&data_dir), &today(now)).await
-                {
+                match strangers(&both, &own_serials(&data_dir), &today(now)).await {
                     Ok(found) => {
                         if !found.is_empty() {
                             warn!(?found, "certificates the box did not ask for");
@@ -555,22 +612,22 @@ pub async fn keep(ctx: Arc<Ctx>) {
         }
         tokio::select! {
             _ = tokio::time::sleep(LOOK) => {}
-            _ = names.wake.notified() => { last = None; cert_after = 0; }
+            _ = names.wake.notified() => { last = None; without = 0; cert_after = 0; }
         }
     }
 }
 
 fn ip(v: &Value) -> IpAddr {
     match v {
-        Value::A(a) => IpAddr::V4(*a),
         Value::Aaaa(a) => IpAddr::V6(*a),
         Value::Txt(_) => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
     }
 }
 
-async fn set_records(s: &Settings, a: &[Value], aaaa: &[Value]) -> Result<()> {
+/// The names' addresses; any IPv4 one from before goes.
+async fn set_records(s: &Settings, aaaa: &[Value]) -> Result<()> {
     for name in [s.home(), s.share()] {
-        s.dns.replace(&name, RecordType::A, a, TTL).await?;
+        s.dns.replace(&name, RecordType::A, &[], TTL).await?;
         s.dns.replace(&name, RecordType::AAAA, aaaa, TTL).await?;
     }
     Ok(())
@@ -620,22 +677,62 @@ pub(crate) mod tests {
 
     #[test]
     fn only_addresses_that_reach_the_box() {
-        let mut r = crate::reach::Reach {
+        let r = crate::reach::Reach {
             ipv6: vec!["2a02:1810::7".parse().expect("ip")],
-            port_mapped: Some("81.2.69.142:443".parse().expect("addr")),
-            double_nat: Some(true),
+            outside_ipv4: Some("81.2.69.142".parse().expect("ip")),
             ..Default::default()
         };
-        let (a, aaaa) = addresses(&r);
-        assert!(
-            a.is_empty(),
-            "two routers: the A record would not reach the box"
-        );
-        assert_eq!(aaaa.len(), 1);
-        r.double_nat = Some(false);
         assert_eq!(
-            addresses(&r).0,
-            vec![Value::A("81.2.69.142".parse().expect("ip"))]
+            addresses(&r),
+            [Value::Aaaa("2a02:1810::7".parse().expect("ip"))]
+        );
+    }
+
+    #[test]
+    fn a_certificate_goes_with_its_names() {
+        let dir = tempfile::tempdir().expect("dir");
+        let n = Names::open(&dir.path().join("names.json")).expect("open");
+        n.set(Some(settings())).expect("set");
+        let bundle = dir.path().join("certificate/connect.pem");
+        let write = || write_bundle(&dir.path().join("certificate"), "x", "y").expect("write");
+        write();
+        let mut key = settings();
+        key.dns.key_name = "other".into();
+        n.set(Some(key)).expect("another key");
+        assert!(bundle.exists(), "the same names");
+        let mut moved = settings();
+        moved.domain = "family.smith.ca".into();
+        n.set(Some(moved)).expect("another name");
+        assert!(!bundle.exists());
+        write();
+        n.set(None).expect("forget");
+        assert!(!bundle.exists());
+    }
+
+    #[test]
+    fn a_domain_as_people_type_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let f = dir.path().join("names.json");
+        let mut typed = settings();
+        typed.domain = " Smith.CA. ".into();
+        typed.dns.zone = "SMITH.ca.".into();
+        typed.dns.secret = format!(" {}\n", typed.dns.secret);
+        // Saved like this by an earlier version.
+        std::fs::write(&f, serde_json::to_vec(&typed).expect("json")).expect("write");
+        let n = Names::open(&f).expect("open");
+        assert_eq!(n.settings(), Some(settings()));
+        n.set(Some(typed)).expect("set");
+        assert_eq!(n.settings().map(|s| s.home()), Some("home.smith.ca".into()));
+    }
+
+    #[test]
+    fn the_caa_record_is_known_after_a_restart() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert_eq!(caa(&settings(), dir.path()), None);
+        std::fs::write(dir.path().join("acme.json"), r#"{"id":"https://acme/1"}"#).expect("write");
+        assert_eq!(
+            caa(&settings(), dir.path()).as_deref(),
+            Some("0 issue \"letsencrypt.org; accounturi=https://acme/1\"")
         );
     }
 
@@ -673,7 +770,13 @@ pub(crate) mod tests {
         )
         .expect("write");
         let bundle = dir.path().join("certificate/connect.pem");
-        assert_eq!(days_left(&bundle, 1_798_761_600), Some(30));
+        let left = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            days_left(&bundle, 1_798_761_600, &names)
+        };
+        assert_eq!(left(&["home.smith.ca"]), Some(30));
+        assert_eq!(left(&["home.smith.ca", "share.home.smith.ca"]), None);
+        assert_eq!(left(&["home.jones.ca"]), None, "another family's name");
         assert_eq!(serial(&cert.pem()).as_deref(), Some("0abc"));
     }
 

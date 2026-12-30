@@ -64,9 +64,20 @@ const TOLD: Duration = Duration::from_millis(1200);
 /// How long to go on offering.
 const INTRODUCED: Duration = Duration::from_secs(60);
 
-/// Called with the box's addresses whenever they change, so the app can
-/// save them.
-pub type OnAddrs = Arc<dyn Fn(&[SocketAddr]) + Send + Sync>;
+/// What the app keeps about the box between starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Known {
+    /// Where the box can be reached.
+    pub addrs: Vec<SocketAddr>,
+    /// This device's secret for introductions.
+    pub meet_secret: Option<MeetSecret>,
+    /// The box's onion address. A new one is used from the next start.
+    pub onion: Option<String>,
+}
+
+/// Called whenever [`Known`] changes, so the app can save it. Returns whether
+/// it did.
+pub type OnChange = Arc<dyn Fn(&Known) -> bool + Send + Sync>;
 
 /// How the connection to the box runs now, for the apps to adapt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +100,10 @@ impl Path {
         }
     }
 }
+
+/// How long a page waits for the connection before it says the box cannot be
+/// reached. The search goes on.
+const PAGE_WAITS: Duration = Duration::from_secs(12);
 
 /// Why the box is not reached, as far as this device can tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,10 +133,15 @@ type Dialling<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Connection>> + 
 pub struct Client {
     ep: Endpoint,
     box_key: PublicKey,
-    addrs: Arc<Mutex<Vec<SocketAddr>>>,
-    conn: tokio::sync::Mutex<Option<Connection>>,
-    on_addrs: OnAddrs,
-    meet_secret: Option<MeetSecret>,
+    known: Arc<Mutex<Known>>,
+    /// The connection, while one is up.
+    conn: tokio::sync::watch::Sender<Option<Connection>>,
+    /// Held by whoever is connecting, and by nobody else: asking whether a
+    /// connection is up never waits.
+    dialling: tokio::sync::Mutex<()>,
+    /// Somebody waits for the connection: no pause before the next try.
+    wanted: tokio::sync::Notify,
+    on_change: OnChange,
     relay: Option<Relay>,
     path: tokio::sync::watch::Sender<Path>,
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -153,27 +173,50 @@ fn merge(into: &mut Vec<SocketAddr>, new: &[SocketAddr]) -> bool {
     *into != before
 }
 
+fn is_up(c: &Option<Connection>) -> bool {
+    c.as_ref().is_some_and(|c| c.close_reason().is_none())
+}
+
+/// Changes what is known, and has the app save it. What it could not save is
+/// not kept either (`false`), so the next time is a change again.
+fn learn(known: &Mutex<Known>, on_change: &OnChange, f: impl FnOnce(&mut Known)) -> bool {
+    let Ok(mut k) = known.lock() else {
+        return false;
+    };
+    let before = k.clone();
+    f(&mut k);
+    if *k == before {
+        return true;
+    }
+    let now = k.clone();
+    drop(k);
+    let saved = on_change(&now);
+    if !saved && let Ok(mut k) = known.lock() {
+        *k = before;
+    }
+    saved
+}
+
 impl Client {
-    /// A client for the box at `box_key`, known at `addrs`. `ep` uses the
-    /// device's link key.
-    /// `meet_secret`: the secret for introductions, from pairing.
+    /// A client for the box at `box_key`, with what pairing and earlier
+    /// connections told about it. `ep` uses the device's link key.
     /// `relay`: the box's relay through Tor, if `ep` reaches it
     /// ([`crate::endpoint_via`]).
     pub fn new(
         ep: Endpoint,
         box_key: PublicKey,
-        addrs: Vec<SocketAddr>,
-        meet_secret: Option<MeetSecret>,
+        known: Known,
         relay: Option<Relay>,
-        on_addrs: OnAddrs,
+        on_change: OnChange,
     ) -> Self {
         Self {
             ep,
             box_key,
-            addrs: Arc::new(Mutex::new(addrs)),
-            conn: tokio::sync::Mutex::new(None),
-            on_addrs,
-            meet_secret,
+            known: Arc::new(Mutex::new(known)),
+            conn: tokio::sync::watch::Sender::new(None),
+            dialling: tokio::sync::Mutex::new(()),
+            wanted: tokio::sync::Notify::new(),
+            on_change,
             relay,
             path: tokio::sync::watch::Sender::new(Path::Down),
             keeper: Mutex::new(None),
@@ -220,9 +263,12 @@ impl Client {
                         info!("connection to the box dropped");
                     }
                     Err(e) => {
-                        drop(c);
                         info!("box not reached: {e:#}");
-                        tokio::time::sleep(RETRY[failed]).await;
+                        tokio::select! {
+                            () = tokio::time::sleep(RETRY[failed]) => {}
+                            () = c.wanted.notified() => {}
+                        }
+                        drop(c);
                         failed = (failed + 1).min(RETRY.len() - 1);
                     }
                 }
@@ -235,7 +281,7 @@ impl Client {
         }
         // Both sides learn each other's addresses through the relay or the
         // public servers; without either there is nobody to tell.
-        if self.relay.is_none() && (self.meet_secret.is_none() || self.servers.is_empty()) {
+        if self.relay.is_none() && (self.meet_secret().is_none() || self.servers.is_empty()) {
             return;
         }
         self.find_address();
@@ -303,7 +349,7 @@ impl Client {
         if let Some(p) = self.punching.lock().ok().and_then(|mut p| p.take()) {
             p.abort();
         }
-        if let Some(c) = self.conn.lock().await.take() {
+        if let Some(c) = self.conn.send_replace(None) {
             c.close(0u32.into(), b"bye");
         }
         self.ep.close().await;
@@ -311,27 +357,26 @@ impl Client {
 
     /// The box's addresses as known now.
     pub fn addrs(&self) -> Vec<SocketAddr> {
-        self.addrs.lock().map(|a| a.clone()).unwrap_or_default()
+        self.known
+            .lock()
+            .map(|k| k.addrs.clone())
+            .unwrap_or_default()
+    }
+
+    /// This device's secret for introductions, as known now.
+    pub fn meet_secret(&self) -> Option<MeetSecret> {
+        self.known.lock().ok().and_then(|k| k.meet_secret.clone())
     }
 
     /// Whether a connection is up now.
-    pub async fn connected(&self) -> bool {
-        self.conn
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|c| c.close_reason().is_none())
+    pub fn connected(&self) -> bool {
+        is_up(&self.conn.borrow())
     }
 
     fn note_addrs(&self, new: &[SocketAddr]) {
-        let changed = self
-            .addrs
-            .lock()
-            .map(|mut a| merge(&mut a, new))
-            .unwrap_or(false);
-        if changed {
-            (self.on_addrs)(&self.addrs());
-        }
+        learn(&self.known, &self.on_change, |k| {
+            merge(&mut k.addrs, new);
+        });
     }
 
     async fn dial(&self) -> Result<Connection> {
@@ -360,12 +405,13 @@ impl Client {
             found.retain(|a| !known.contains(a));
             anyhow::ensure!(!found.is_empty(), "the box could not be found");
             debug!(?found, "the box is somewhere new");
+            let conn = tokio::time::timeout(CONNECT, self.ep.connect(to(found.clone()), LINK_ALPN))
+                .await
+                .context("the box could not be reached")??;
+            // Anyone at home can announce addresses: kept only now that the
+            // box itself answered there.
             self.note_addrs(&found);
-            Ok(
-                tokio::time::timeout(CONNECT, self.ep.connect(to(found), LINK_ALPN))
-                    .await
-                    .context("the box could not be reached")??,
-            )
+            Ok(conn)
         };
         let (conn, _) = futures::future::select_ok([
             Box::pin(remembered) as Dialling<'_>,
@@ -379,9 +425,8 @@ impl Client {
     /// Tells the box where this device is through the public servers, and
     /// connects once it answers: by then it is punching from its side.
     async fn introduced(&self) -> Result<Connection> {
-        let secret = self
-            .meet_secret
-            .as_ref()
+        let secret = &self
+            .meet_secret()
             .context("paired without the secret for introductions")?;
         anyhow::ensure!(!self.servers.is_empty(), "no public servers");
         tokio::time::sleep(AT_HOME).await;
@@ -549,34 +594,65 @@ impl Client {
         Ok(())
     }
 
+    fn up_now(&self) -> Option<Connection> {
+        self.conn
+            .borrow()
+            .clone()
+            .filter(|c| c.close_reason().is_none())
+    }
+
+    /// The connection for a page: waits a little for the one being made
+    /// ([`Self::keep_connected`]), not for the whole search.
+    async fn soon(&self) -> Result<Connection> {
+        let kept = self
+            .keeper
+            .lock()
+            .is_ok_and(|k| k.as_ref().is_some_and(|k| !k.is_finished()));
+        if !kept {
+            return self.connection().await;
+        }
+        if let Some(c) = self.up_now() {
+            return Ok(c);
+        }
+        self.wanted.notify_one();
+        let mut conn = self.conn.subscribe();
+        let up = tokio::time::timeout(PAGE_WAITS, conn.wait_for(is_up))
+            .await
+            .context("the box is not reached yet")??
+            .clone();
+        up.context("the box is not reached yet")
+    }
+
     /// The connection, reopened if it dropped.
     pub async fn connection(&self) -> Result<Connection> {
-        let mut slot = self.conn.lock().await;
-        if let Some(c) = slot.as_ref()
-            && c.close_reason().is_none()
-        {
-            return Ok(c.clone());
+        if let Some(c) = self.up_now() {
+            return Ok(c);
+        }
+        let _one = self.dialling.lock().await;
+        // Whoever held it may have connected.
+        if let Some(c) = self.up_now() {
+            return Ok(c);
         }
         let conn = self.dial().await?;
         self.trouble.send_replace(None);
         info!(box_key = %self.box_key.fmt_short(), "connected to the box");
         self.control(&conn).await?;
         self.watch_path(conn.clone());
-        *slot = Some(conn.clone());
+        self.conn.send_replace(Some(conn.clone()));
         Ok(conn)
     }
 
-    /// Says hello, and keeps listening for the box's addresses.
+    /// Says hello, and keeps listening for what the box says about itself.
     async fn control(&self, conn: &Connection) -> Result<()> {
         let (mut send, recv) = conn.open_bi().await?;
         let mut hello = vec![STREAM_CONTROL];
         hello.extend(serde_json::to_vec(&ToBox::Hello { version: VERSION })?);
         hello.push(b'\n');
         send.write_all(&hello).await?;
-        let addrs = self.addrs.clone();
-        let on_addrs = self.on_addrs.clone();
+        let known = self.known.clone();
+        let on_change = self.on_change.clone();
+        // `send` stays: closing it would end the control stream.
         tokio::spawn(async move {
-            let _send = send; // closing it would end the control stream
             let mut recv = BufReader::new(recv);
             let mut line = String::new();
             loop {
@@ -586,20 +662,40 @@ impl Client {
                     Ok(_) if line.len() > MAX_LINE => return,
                     Ok(_) => {}
                 }
-                let new = match serde_json::from_str::<FromBox>(&line) {
-                    Ok(FromBox::Welcome { addrs } | FromBox::Addrs { addrs }) => addrs,
+                let (addrs, secret, onion) = match serde_json::from_str::<FromBox>(&line) {
+                    Ok(FromBox::Welcome {
+                        addrs,
+                        meet_secret,
+                        onion,
+                    }) => (addrs, meet_secret, onion),
+                    Ok(FromBox::Addrs { addrs }) => (addrs, None, None),
                     Ok(FromBox::Refused { message, .. }) => {
                         info!("the box says: {message}");
                         continue;
                     }
                     _ => continue,
                 };
-                let changed = addrs
-                    .lock()
-                    .map(|mut a| merge(&mut a, &new))
-                    .unwrap_or(false);
-                if changed && let Ok(a) = addrs.lock().map(|a| a.clone()) {
-                    on_addrs(&a);
+                let secret = secret.and_then(|s| MeetSecret::from_b64(&s).ok());
+                let given = secret.is_some();
+                let saved = learn(&known, &on_change, |k| {
+                    merge(&mut k.addrs, &addrs);
+                    if secret.is_some() {
+                        k.meet_secret = secret;
+                    }
+                    if onion.is_some() {
+                        k.onion = onion;
+                    }
+                });
+                // Said only once it is safe: from then on the box listens
+                // for this device with its own secret alone.
+                if given
+                    && saved
+                    && let Ok(mut kept) = serde_json::to_vec(&ToBox::Kept)
+                {
+                    kept.push(b'\n');
+                    if send.write_all(&kept).await.is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -619,9 +715,7 @@ impl Client {
         tokio::time::timeout(CONNECT, conn.closed())
             .await
             .context("the box did not confirm")?;
-        if let Ok(mut slot) = self.conn.try_lock() {
-            *slot = None;
-        }
+        self.conn.send_replace(None);
         Ok(())
     }
 
@@ -629,15 +723,21 @@ impl Client {
     /// or `desktop`.
     pub async fn web(&self, target: &str) -> Result<(SendStream, RecvStream)> {
         anyhow::ensure!(target.len() < 256, "target name too long");
-        let conn = self.connection().await?;
+        let conn = self.soon().await?;
         let (mut send, recv) = match conn.open_bi().await {
             Ok(s) => s,
             Err(_) => {
                 // Dropped just now: once more, on a fresh connection.
-                if let Ok(mut slot) = self.conn.try_lock() {
-                    *slot = None;
-                }
-                self.connection().await?.open_bi().await?
+                self.conn.send_if_modified(|c| {
+                    let same = c
+                        .as_ref()
+                        .is_some_and(|c| c.stable_id() == conn.stable_id());
+                    if same {
+                        *c = None;
+                    }
+                    same
+                });
+                self.soon().await?.open_bi().await?
             }
         };
         let mut head = vec![STREAM_WEB, target.len() as u8];
@@ -661,5 +761,54 @@ mod tests {
         let many: Vec<_> = (10..40).map(a).collect();
         merge(&mut known, &many);
         assert_eq!(known.len(), MAX_ADDRS);
+    }
+
+    /// With no box to be found, a page is told so in seconds while the search
+    /// goes on, and asking for the state never waits.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_does_not_wait_for_the_whole_search() {
+        crate::use_crypto();
+        let key = |n| zoomriya_keys::SecretKey::from_bytes(&[n; 32]);
+        let ep = Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(key(1))
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .expect("endpoint");
+        let c = Arc::new(
+            Client::new(
+                ep,
+                key(2).public(),
+                Known::default(),
+                None,
+                Arc::new(|_| true),
+            )
+            .with_servers(Vec::new()),
+        );
+        c.keep_connected();
+        // Somebody is connecting, for as long as it takes.
+        let _dialling = c.dialling.lock().await;
+        let began = tokio::time::Instant::now();
+        assert!(c.web("apps").await.is_err());
+        assert!(began.elapsed() < PAGE_WAITS + Duration::from_secs(2));
+        assert!(!c.connected());
+    }
+
+    #[test]
+    fn saved_only_when_something_changed() {
+        let saves = Arc::new(Mutex::new(0));
+        let s = saves.clone();
+        let on_change: OnChange = Arc::new(move |_| {
+            let mut n = s.lock().expect("lock");
+            *n += 1;
+            *n > 1
+        });
+        let known = Mutex::new(Known::default());
+        let secret = MeetSecret::from_bytes([1; 32]);
+        let set = |k: &mut Known| k.meet_secret = Some(secret.clone());
+        assert!(!learn(&known, &on_change, set), "the app could not save it");
+        assert!(learn(&known, &on_change, set), "and gets it again");
+        assert!(learn(&known, &on_change, set));
+        assert_eq!(*saves.lock().expect("lock"), 2);
     }
 }

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use zoomriya_keys::SecretKey;
+use zoomriya_keys::{SecretKey, secret::MeetSecret};
 
 /// Writes a file readable by its owner only, whole or not at all.
 pub fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
@@ -32,23 +32,38 @@ pub fn write_private(file: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Reads the secret for introductions ([`zoomriya_keys::secret`]), or makes one the first time.
-pub fn meet_secret(file: &Path) -> Result<zoomriya_keys::secret::MeetSecret> {
-    use zoomriya_keys::secret::MeetSecret;
+/// Reads a secret for introductions ([`zoomriya_keys::secret`]), if there is one.
+pub fn existing_secret(file: &Path) -> Result<Option<MeetSecret>> {
     match std::fs::read(file) {
         Ok(b) => {
             let bytes: [u8; 32] = b
                 .as_slice()
                 .try_into()
                 .with_context(|| format!("{} isn't a secret of 32 bytes", file.display()))?;
-            Ok(MeetSecret::from_bytes(bytes))
+            Ok(Some(MeetSecret::from_bytes(bytes)))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let s = MeetSecret::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
-            write_private(file, &s.to_bytes())?;
-            Ok(s)
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", file.display())),
+    }
+}
+
+/// Reads the box's own secret for introductions, or makes one the first time.
+pub fn meet_secret(file: &Path) -> Result<MeetSecret> {
+    if let Some(s) = existing_secret(file)? {
+        return Ok(s);
+    }
+    let s = MeetSecret::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    write_private(file, &s.to_bytes())?;
+    Ok(s)
+}
+
+/// Removes a file; one that is not there is fine.
+pub fn remove(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", file.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -57,6 +72,13 @@ pub fn guest_key(file: &Path) -> Result<zoomriya_keys::guest::GuestKey> {
     Ok(zoomriya_keys::guest::GuestKey::from_bytes(
         key(file)?.to_bytes(),
     ))
+}
+
+/// Makes a new guest key in place of the one in `file`.
+pub fn new_guest_key(file: &Path) -> Result<zoomriya_keys::guest::GuestKey> {
+    let bytes = SecretKey::generate().to_bytes();
+    write_private(file, &bytes)?;
+    Ok(zoomriya_keys::guest::GuestKey::from_bytes(bytes))
 }
 
 /// Reads an Ed25519 key, or makes one the first time.

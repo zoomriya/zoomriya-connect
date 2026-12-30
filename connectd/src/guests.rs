@@ -3,7 +3,7 @@
 //!
 //! | Way in | When | How |
 //! |---|---|---|
-//! | The door, `https://share.home.<domain>:8443` | The family has its own name | connectd asks the router (UPnP) to open TCP 8443 to the box; over IPv6 the router's firewall must let it in |
+//! | The door, `https://share.home.<domain>:8443` | The family has its own name | TCP 8443 on the box, over IPv6, where the router's firewall lets it in. The router is never asked to open anything |
 //! | The viewer page, `https://guest.zoomriya.app/#…` | Remote access is on | The photos come straight from the box, over WebRTC ([`crate::web_guests`]) |
 //! | Otherwise | Always | Guest links work at home |
 //!
@@ -18,7 +18,6 @@
 //! family's pages for Photos' links.
 
 use std::{
-    net::{IpAddr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -27,16 +26,13 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use zoomriya_tor::Tor;
 
 use crate::daemon::Ctx;
 
-/// The door's port, inside and out: the name's IPv4 and IPv6 addresses
-/// share it.
+/// The door's port.
 pub const DOOR_PORT: u16 = 8443;
-/// How long the router keeps the door open; renewed well before.
-const LEASE: u32 = 3600;
 /// How often the door is looked at.
 const LOOK: Duration = Duration::from_secs(20 * 60);
 /// How long a check through Tor may take.
@@ -47,8 +43,6 @@ const CHECK: Duration = Duration::from_secs(90);
 pub struct GuestsStatus {
     /// The door's address, when the family has its own name.
     pub door: Option<String>,
-    /// The router opened TCP 8443 for the box.
-    pub door_mapped: bool,
     /// From outside, through Tor: the viewer answers.
     pub door_reachable: Option<bool>,
     /// From outside: only the viewer answers.
@@ -143,45 +137,6 @@ fn write_for_photos(file: &Path, f: &ForPhotos) -> Result<()> {
     std::fs::rename(&tmp, file).with_context(|| format!("writing {}", file.display()))
 }
 
-/// The box's own address towards the router.
-fn local_towards(router: SocketAddr) -> Result<IpAddr> {
-    let s = std::net::UdpSocket::bind(("0.0.0.0", 0))?;
-    s.connect(router)?;
-    Ok(s.local_addr()?.ip())
-}
-
-fn search_options() -> igd_next::SearchOptions {
-    let mut o = igd_next::SearchOptions::default();
-    o.timeout = Some(Duration::from_secs(5));
-    o
-}
-
-/// Asks the router to open the door.
-async fn open_door() -> Result<()> {
-    use igd_next::{PortMappingProtocol, aio::tokio::search_gateway};
-    let gw = search_gateway(search_options())
-        .await
-        .context("no router answered for opening ports (UPnP)")?;
-    let local = local_towards(gw.addr)?;
-    gw.add_port(
-        PortMappingProtocol::TCP,
-        DOOR_PORT,
-        SocketAddr::new(local, DOOR_PORT),
-        LEASE,
-        "ZOOMRIYA guests",
-    )
-    .await
-    .context("the router refused to open the guests' port")?;
-    Ok(())
-}
-
-async fn close_door() {
-    use igd_next::{PortMappingProtocol, aio::tokio::search_gateway};
-    if let Ok(gw) = search_gateway(search_options()).await {
-        let _ = gw.remove_port(PortMappingProtocol::TCP, DOOR_PORT).await;
-    }
-}
-
 /// The status code `path` gets at `host`:`port`, through Tor, over HTTPS
 /// checked against the public authorities.
 async fn status_through_tor(tor: &Tor, host: &str, port: u16, path: &str) -> Result<u16> {
@@ -258,50 +213,30 @@ fn tell_firewall(file: &Path, open: bool) -> Result<()> {
     }
 }
 
-/// Asks the router for the port, and checks the door from outside.
-async fn look(ctx: &Ctx, tor: Option<&Tor>, share: &str) {
-    match open_door().await {
-        Ok(()) => {
-            if !ctx.guests.status().door_mapped {
-                info!("the guests' door is open");
-            }
-            ctx.guests.update(|s| {
-                s.door_mapped = true;
-                s.problem = None;
-            });
-        }
-        Err(e) => {
-            debug!("the guests' door: {e:#}");
-            ctx.guests.update(|s| {
-                s.door_mapped = false;
-                s.problem = Some(format!("{e:#}"));
-            });
-        }
+/// Checks the door from outside, once strangers can be shown anything: it
+/// needs a certificate, and Tor.
+async fn look(ctx: &Ctx, share: &str) {
+    let Some(tor) = ctx.tor() else { return };
+    if ctx.names.status().certificate_days.is_none() {
+        return;
     }
-    // A certificate is needed before strangers can be shown anything.
-    if let Some(tor) = tor
-        && ctx.names.status().certificate_days.is_some()
-    {
-        let (reachable, only_viewer) = check_from_outside(tor, share).await;
-        if only_viewer == Some(false) {
-            warn!("from outside, more than the album viewer answers at the guests' door");
-        }
-        ctx.guests.update(|s| {
-            s.door_reachable = reachable;
-            s.door_only_viewer = only_viewer;
-            s.checked_at = Some(crate::now());
-        });
+    let (reachable, only_viewer) = check_from_outside(&tor, share).await;
+    if only_viewer == Some(false) {
+        warn!("from outside, more than the album viewer answers at the guests' door");
     }
+    ctx.guests.update(|s| {
+        s.door_reachable = reachable;
+        s.door_only_viewer = only_viewer;
+        s.checked_at = Some(crate::now());
+    });
 }
 
 /// Keeps the door and `guests.json` current, until stopped. Turning remote
 /// access or the family's own name on or off takes effect at once
 /// ([`Guests::look_again`]), even in the middle of a check.
-pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
+pub async fn keep(ctx: Arc<Ctx>) {
     let file = ctx.cfg.guests_file.clone();
     let mut last: Option<ForPhotos> = None;
-    // The router may have the port open for the box.
-    let mut asked = false;
     let mut checked_name = None;
     loop {
         // One value for the whole turn: nobody's name while the door is shut.
@@ -316,7 +251,6 @@ pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
         // What an earlier check found says nothing about another name.
         if checked_name != share {
             ctx.guests.update(|s| {
-                s.door_mapped = false;
                 s.door_reachable = None;
                 s.door_only_viewer = None;
                 s.problem = None;
@@ -325,9 +259,8 @@ pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
         }
         let mut changed = false;
         if let Some(share) = &share {
-            asked = true;
             changed = tokio::select! {
-                () = look(&ctx, tor.as_ref(), share) => false,
+                () = look(&ctx, share) => false,
                 () = ctx.guests.wake.notified() => true,
             };
         }
@@ -336,30 +269,19 @@ pub async fn keep(ctx: Arc<Ctx>, tor: Option<Tor>) {
         }
         let door = share.map(|s| format!("https://{s}:{DOOR_PORT}"));
         ctx.guests.update(|s| s.door.clone_from(&door));
-        let shut = door.is_none();
         let reachable = ctx.guests.status().door_reachable == Some(true);
         let now = ForPhotos {
             door: door.filter(|_| reachable),
             web: ctx
                 .away
                 .on()
-                .then(|| crate::web_guests::link_start(&ctx.cfg.guest_page, &ctx.guest_key)),
+                .then(|| crate::web_guests::link_start(&ctx.cfg.guest_page, &ctx.guest_key())),
         };
         if last.as_ref() != Some(&now) {
             match write_for_photos(&file, &now) {
                 Ok(()) => last = Some(now),
                 Err(e) => debug!("{e:#}"),
             }
-        }
-        // A router that does not answer takes seconds: a switch turned again
-        // meanwhile goes first, and the router is asked again later.
-        if shut && asked {
-            tokio::select! {
-                () = close_door() => {}
-                () = ctx.guests.wake.notified() => continue,
-            }
-            asked = false;
-            info!("the guests' door is closed");
         }
         tokio::select! {
             () = tokio::time::sleep(LOOK) => {}
@@ -428,7 +350,7 @@ mod tests {
             }
             false
         };
-        let keeping = tokio::spawn(keep(ctx.clone(), None));
+        let keeping = tokio::spawn(keep(ctx.clone()));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!door.exists(), "no name, no door");
         ctx.names
@@ -446,11 +368,5 @@ mod tests {
         ctx.guests.look_again();
         assert!(becomes(false).await, "no name shuts it");
         keeping.abort();
-    }
-
-    #[test]
-    fn the_box_address_towards_the_router() {
-        let ip = local_towards("127.0.0.1:1900".parse().expect("addr")).expect("local");
-        assert!(ip.is_loopback());
     }
 }

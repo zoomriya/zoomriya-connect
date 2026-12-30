@@ -23,12 +23,10 @@ http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 if-addrs = "0.16"
-igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"] }
 instant-acme = { version = "0.8", default-features = false, features = ["ring", "hyper-rustls", "rcgen"] }
 iroh.workspace = true
 iroh-relay = { workspace = true, features = ["server"] }
 mdns-sd = "0.23"
-portmapper = { version = "0.20", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "query"] }
 rustls.workspace = true
 serde.workspace = true

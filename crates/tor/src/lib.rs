@@ -156,10 +156,39 @@ fn tor_config(state: &Path, cache: &Path, bridges: Option<&Bridges>) -> Result<T
     b.build().context("Tor settings")
 }
 
-/// A Tor client. Cheap to clone.
+/// A Tor client. Cheap to clone; stops when the last clone is dropped.
 #[derive(Clone)]
 pub struct Tor {
     client: Arc<TorClient<PreferredRuntime>>,
+    threads: Arc<Threads>,
+}
+
+/// Tor's own threads. Its library starts tasks that go on, and keep its
+/// files locked, after the client is dropped: ending the threads ends all.
+struct Threads(Option<tokio::runtime::Runtime>);
+
+impl Threads {
+    fn start() -> Result<Self> {
+        let r = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("tor")
+            .enable_all()
+            .build()
+            .context("starting Tor's threads")?;
+        Ok(Self(Some(r)))
+    }
+
+    fn handle(&self) -> Result<&tokio::runtime::Handle> {
+        Ok(self.0.as_ref().context("Tor has stopped")?.handle())
+    }
+}
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        if let Some(r) = self.0.take() {
+            r.shutdown_background();
+        }
+    }
 }
 
 impl std::fmt::Debug for Tor {
@@ -178,13 +207,17 @@ impl Tor {
     /// [`BRIDGES_AFTER`] and their program is installed.
     pub fn start(state: &Path, cache: &Path, bridges: Option<&Bridges>) -> Result<Self> {
         let config = tor_config(state, cache, bridges)?;
+        let threads = Threads::start()?;
+        let handle = threads.handle()?;
+        // What the client starts, it starts there.
+        let _there = handle.enter();
         let client = TorClient::builder()
             .config(config)
             .bootstrap_behavior(BootstrapBehavior::OnDemand)
             .create_unbootstrapped()
             .context("starting Tor")?;
         let c = client.clone();
-        tokio::spawn(async move {
+        handle.spawn(async move {
             match c.bootstrap().await {
                 Ok(()) => info!("joined the Tor network"),
                 Err(e) => info!("Tor: {e}"),
@@ -193,7 +226,7 @@ impl Tor {
         if bridges.is_none() {
             let c = client.clone();
             let (state, cache) = (state.to_path_buf(), cache.to_path_buf());
-            tokio::spawn(async move {
+            handle.spawn(async move {
                 tokio::time::sleep(BRIDGES_AFTER).await;
                 if c.bootstrap_status().ready_for_traffic() {
                     return;
@@ -213,7 +246,10 @@ impl Tor {
                 }
             });
         }
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            threads: Arc::new(threads),
+        })
     }
 
     /// A stream to `host`:`port` through Tor, as a stranger on the internet
@@ -229,6 +265,8 @@ impl Tor {
             .nickname(nickname.parse().context("onion service name")?)
             .build()
             .context("onion service settings")?;
+        let handle = self.threads.handle()?;
+        let _there = handle.enter();
         let (service, requests) = self
             .client
             .launch_onion_service(config)
@@ -239,7 +277,7 @@ impl Tor {
             .context("onion service has no address")?
             .display_unredacted()
             .to_string();
-        let task = tokio::spawn(async move {
+        let task = handle.spawn(async move {
             let mut streams = std::pin::pin!(handle_rend_requests(requests));
             while let Some(req) = streams.next().await {
                 tokio::spawn(forward(req, to));
@@ -368,6 +406,45 @@ async fn tunnel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Remote access turned off and on again: Tor lets go of its files, and
+    /// the box keeps its address. Needs no network.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tor_stops_and_starts_again_with_the_same_address() {
+        let _ = iroh_relay::tls::default_provider()
+            .as_ref()
+            .clone()
+            .install_default();
+        let dir = tempfile::tempdir().expect("dir");
+        let (state, cache) = (dir.path().join("state"), dir.path().join("cache"));
+        let to = SocketAddr::from(([127, 0, 0, 1], 9));
+        // Any bridge will do: it is never reached.
+        let bridges = Bridges::parse(
+            "192.0.2.1:9001 316E643333645F6D79216558614D3931657A5F5F",
+            |_| None,
+        );
+        let start = || {
+            let tor = Tor::start(&state, &cache, Some(&bridges))?;
+            let onion = tor.serve("box-relay", to)?;
+            anyhow::Ok((onion.address.clone(), onion, tor))
+        };
+        let (first, onion, tor) = start().expect("starts");
+        assert!(start().is_err(), "one at a time");
+        drop(onion);
+        drop(tor);
+        let again = async {
+            loop {
+                match start() {
+                    Ok((address, ..)) => return address,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
+            }
+        };
+        let second = tokio::time::timeout(Duration::from_secs(20), again)
+            .await
+            .expect("starts again");
+        assert_eq!(first, second);
+    }
 
     #[test]
     fn bridge_lines() {

@@ -45,7 +45,8 @@ pub const VERSION: u32 = 1;
 /// How the endpoint is set up.
 #[derive(Debug, Clone)]
 pub struct LinkConfig {
-    /// The secret for introductions, given to devices at pairing.
+    /// The box's own secret, from which each device's secret for
+    /// introductions is made ([`MeetSecret::for_device`]).
     pub meet_secret: Option<MeetSecret>,
     /// Where to listen.
     pub bind: Vec<SocketAddr>,
@@ -55,8 +56,9 @@ pub struct LinkConfig {
     pub pairing_from_loopback: bool,
     /// The box's own iroh relay, on the box itself (crate::relay).
     pub relay: Option<RelayUrl>,
-    /// The onion address in front of that relay, given to devices.
-    pub onion: Option<String>,
+    /// The onion address in front of that relay, once known, given to
+    /// devices.
+    pub onion: Arc<Mutex<Option<String>>>,
     /// Whether devices may connect from away (crate::away).
     pub away: crate::away::Away,
 }
@@ -176,6 +178,22 @@ struct Shared {
 }
 
 impl Shared {
+    fn onion(&self) -> Option<String> {
+        self.cfg.onion.lock().ok().and_then(|o| o.clone())
+    }
+
+    fn secret_for(&self, link: &PublicKey) -> Option<String> {
+        let s = self.cfg.meet_secret.as_ref()?;
+        Some(s.for_device(link).to_b64())
+    }
+
+    /// Notes something about a device on its own thread: writing to the disk
+    /// must not hold up connections.
+    fn note(&self, f: impl FnOnce(&Devices) + Send + 'static) {
+        let devices = self.devices.clone();
+        tokio::task::spawn_blocking(move || f(&devices));
+    }
+
     /// Where devices can reach the box directly: every IP address iroh knows
     /// for it.
     fn direct_addrs(&self) -> Vec<SocketAddr> {
@@ -240,7 +258,7 @@ fn from_home(conn: &Connection, loopback_ok: bool) -> bool {
 /// How long a laptop has for its last pairing step.
 const LAPTOP_STEP: Duration = Duration::from_secs(60);
 
-fn outcome(r: Result<(Device, Vec<SocketAddr>), Refused>, cfg: &LinkConfig) -> PairResponse {
+fn outcome(r: Result<(Device, Vec<SocketAddr>), Refused>, s: &Shared) -> PairResponse {
     match r {
         Ok((device, addrs)) => {
             info!(
@@ -251,8 +269,8 @@ fn outcome(r: Result<(Device, Vec<SocketAddr>), Refused>, cfg: &LinkConfig) -> P
             );
             PairResponse::Paired {
                 addrs,
-                meet_secret: cfg.meet_secret.as_ref().map(MeetSecret::to_b64),
-                onion: cfg.onion.clone(),
+                meet_secret: s.secret_for(&device.link.0),
+                onion: s.onion(),
             }
         }
         Err(why) => {
@@ -304,7 +322,7 @@ async fn pair_laptop<R: AsyncRead + Unpin>(
         .map_err(|_| Refused::PairingCode)?;
     let device = s
         .devices
-        .finish_laptop(&finish, from, &name, crate::now())?;
+        .finish_laptop(&finish, from, &code, &name, crate::now())?;
     Ok((device, s.direct_addrs()))
 }
 
@@ -328,13 +346,10 @@ impl ProtocolHandler for PairHandler {
                 s.devices
                     .pair(&req, &from, crate::now())
                     .map(|d| (d, s.direct_addrs())),
-                &s.cfg,
+                s,
             )
         } else if let Ok(hello) = serde_json::from_str::<LaptopHello>(&line) {
-            outcome(
-                pair_laptop(s, &from, &hello, &mut send, &mut recv).await,
-                &s.cfg,
-            )
+            outcome(pair_laptop(s, &from, &hello, &mut send, &mut recv).await, s)
         } else {
             PairResponse::Refused {
                 code: "bad_request".into(),
@@ -367,7 +382,8 @@ impl ProtocolHandler for LinkHandler {
             conn.close(1u32.into(), b"home only");
             return Ok(());
         }
-        s.devices.seen(&device.id, crate::now());
+        let id = device.id.clone();
+        s.note(move |d| d.seen(&id, crate::now()));
         s.live.add(link, conn.clone());
         let result = serve_link(&s, &conn, &device).await;
         s.live.remove(&link, &conn);
@@ -393,14 +409,17 @@ async fn serve_link(s: &Arc<Shared>, conn: &Connection, device: &Device) -> Resu
             conn.close(1u32.into(), b"home only");
             return Ok(());
         }
-        let kind = recv.read_u8().await?;
         let s = s.clone();
         let device = device.clone();
+        // Everything read from a stream is read in its own task: one the
+        // browser gave up at once, or that says nothing yet, is no reason to
+        // end the link or hold up the others.
         tokio::spawn(async move {
-            let r = match kind {
-                STREAM_CONTROL => control(&s, &device, send, recv).await,
-                STREAM_WEB => web(&s, &device, send, recv).await,
-                _ => Err(anyhow::anyhow!("unknown stream {kind}")),
+            let r = match recv.read_u8().await {
+                Ok(STREAM_CONTROL) => control(&s, &device, send, recv).await,
+                Ok(STREAM_WEB) => web(&s, &device, send, recv).await,
+                Ok(kind) => Err(anyhow::anyhow!("unknown stream {kind}")),
+                Err(e) => Err(e.into()),
             };
             if let Err(e) = r {
                 debug!(device = %device.name, "stream: {e:#}");
@@ -427,9 +446,25 @@ async fn control(
             }),
             ToBox::Hello { .. } => Some(FromBox::Welcome {
                 addrs: s.direct_addrs(),
+                meet_secret: if device.own_secret {
+                    None
+                } else {
+                    s.secret_for(&device.link.0)
+                },
+                onion: s.onion(),
             }),
             ToBox::Report(r) => {
-                s.devices.report(&device.id, r);
+                let id = device.id.clone();
+                s.note(move |d| d.report(&id, r));
+                None
+            }
+            ToBox::Kept => {
+                let id = device.id.clone();
+                s.note(move |d| {
+                    if let Err(e) = d.has_own_secret(&id) {
+                        warn!("a device's own secret: {e:#}");
+                    }
+                });
                 None
             }
             ToBox::Unpair => {

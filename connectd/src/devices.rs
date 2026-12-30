@@ -46,6 +46,10 @@ pub struct Device {
     /// A laptop, paired with a short code.
     #[serde(default)]
     pub laptop: bool,
+    /// It has a secret for introductions of its own; earlier ones got one
+    /// shared by all, until they connect ([`zoomriya_keys::secret`]).
+    #[serde(default)]
+    pub own_secret: bool,
 }
 
 /// Why something about devices was refused. `code()` and `message()` go to
@@ -119,6 +123,9 @@ struct SavedRef<'a> {
 #[derive(Debug)]
 pub struct Devices {
     file: PathBuf,
+    /// Held while the list is changed: one change at a time, and whoever
+    /// only reads the list never waits for the disk.
+    changing: Mutex<()>,
     list: Mutex<Vec<Device>>,
     pairing: Mutex<Option<Pairing>>,
     laptop_pairing: Mutex<Option<LaptopPairing>>,
@@ -166,6 +173,7 @@ impl Devices {
         };
         Ok(Self {
             file: file.to_path_buf(),
+            changing: Mutex::new(()),
             list: Mutex::new(saved.devices),
             pairing: Mutex::new(None),
             laptop_pairing: Mutex::new(None),
@@ -177,10 +185,22 @@ impl Devices {
         crate::files::write_private(&self.file, &bytes)
     }
 
+    /// Changes the list. The change counts only once it is on disk: if it
+    /// cannot be written, the list stays as it was, here and there.
     fn with<T>(&self, f: impl FnOnce(&mut Vec<Device>) -> T) -> Result<T> {
-        let mut list = self.list.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let out = f(&mut list);
-        self.save(&list)?;
+        let poisoned = |e: String| anyhow::anyhow!(e);
+        let _one = self.changing.lock().map_err(|e| poisoned(e.to_string()))?;
+        let before = self
+            .list
+            .lock()
+            .map_err(|e| poisoned(e.to_string()))?
+            .clone();
+        let mut after = before.clone();
+        let out = f(&mut after);
+        if after != before {
+            self.save(&after)?;
+            *self.list.lock().map_err(|e| poisoned(e.to_string()))? = after;
+        }
         Ok(out)
     }
 
@@ -267,6 +287,7 @@ impl Devices {
             last_seen: now,
             reports: VecDeque::new(),
             laptop: false,
+            own_secret: true,
         };
         self.with(|l| l.push(device.clone()))
             .map_err(|_| Refused::PairingCode)?;
@@ -326,12 +347,15 @@ impl Devices {
         Ok((open.code.clone(), open.name.clone()))
     }
 
-    /// Adds a laptop whose confirmation checked out, and closes its pairing.
+    /// Adds a laptop whose confirmation checked out for `code`, and closes
+    /// its pairing. Refused if that code is no longer shown: pairing was
+    /// stopped, or another code took its place, while the laptop answered.
     /// `name` is what Box Desktop called it, if anything; else the laptop's.
     pub fn finish_laptop(
         &self,
         req: &zoomriya_proto::laptop::LaptopFinish,
         link: &PublicKey,
+        code: &str,
         name: &str,
         now: u64,
     ) -> Result<Device, Refused> {
@@ -343,7 +367,19 @@ impl Devices {
         if self.by_link(link).is_some() {
             return Err(Refused::WrongLink);
         }
-        self.cancel_laptop_pairing();
+        {
+            let mut p = self
+                .laptop_pairing
+                .lock()
+                .map_err(|_| Refused::PairingCode)?;
+            if !p
+                .as_ref()
+                .is_some_and(|p| p.code == code && now <= p.expires)
+            {
+                return Err(Refused::PairingCode);
+            }
+            *p = None;
+        }
         let device = Device {
             id: new_id()?,
             name: if name.is_empty() {
@@ -358,6 +394,7 @@ impl Devices {
             last_seen: now,
             reports: VecDeque::new(),
             laptop: true,
+            own_secret: true,
         };
         self.with(|l| l.push(device.clone()))
             .map_err(|_| Refused::PairingCode)?;
@@ -391,6 +428,15 @@ impl Devices {
                 d.last_seen = now;
             }
         });
+    }
+
+    /// Notes that a device has its own secret for introductions.
+    pub fn has_own_secret(&self, id: &str) -> Result<()> {
+        self.with(|l| {
+            if let Some(d) = l.iter_mut().find(|d| d.id == id) {
+                d.own_secret = true;
+            }
+        })
     }
 
     /// Keeps a device's connection report.
@@ -607,22 +653,73 @@ mod tests {
         };
         let link = laptop.link.public();
         d.start_laptop_pairing("", NOW).expect("code");
+        let (code, _) = d.laptop_attempt(NOW).expect("a try");
         // Signed by another chip: refused.
         assert_eq!(
-            d.finish_laptop(&finish(Phone::new().sig(&link)), &link, "", NOW)
+            d.finish_laptop(&finish(Phone::new().sig(&link)), &link, &code, "", NOW)
                 .map(|_| ()),
             Err(Refused::DeviceSignature)
         );
         let dev = d
-            .finish_laptop(&finish(laptop.sig(&link)), &link, "", NOW)
+            .finish_laptop(&finish(laptop.sig(&link)), &link, &code, "", NOW)
             .expect("added");
         assert!(dev.laptop);
         assert_eq!(dev.name, "MacBook");
         assert!(!d.laptop_pairing_open(NOW), "one laptop per code");
         assert_eq!(
-            d.finish_laptop(&finish(laptop.sig(&link)), &link, "", NOW)
+            d.finish_laptop(&finish(laptop.sig(&link)), &link, &code, "", NOW)
                 .map(|_| ()),
             Err(Refused::WrongLink)
         );
+    }
+
+    fn laptop_finish(laptop: &Phone) -> zoomriya_proto::laptop::LaptopFinish {
+        zoomriya_proto::laptop::LaptopFinish {
+            device_key: laptop.request("").device_key,
+            link_sig: laptop.sig(&laptop.link.public()),
+            name: "MacBook".into(),
+            confirm: String::new(),
+        }
+    }
+
+    #[test]
+    fn stopping_pairing_stops_a_laptop_halfway() {
+        let (_dir, d) = devices();
+        let laptop = Phone::new();
+        let link = laptop.link.public();
+        let end = |code: &str| {
+            d.finish_laptop(&laptop_finish(&laptop), &link, code, "", NOW)
+                .map(|_| ())
+        };
+        d.start_laptop_pairing("", NOW).expect("code");
+        let (code, _) = d.laptop_attempt(NOW).expect("a try");
+        d.cancel_laptop_pairing();
+        assert_eq!(end(&code), Err(Refused::PairingCode));
+        // Another code shown since: the first is no good either.
+        d.start_laptop_pairing("", NOW).expect("code");
+        assert_eq!(end(&code), Err(Refused::PairingCode));
+        assert!(d.laptop_pairing_open(NOW), "the new one still is");
+        assert!(d.all().is_empty());
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_did_not_happen() {
+        let dir = tempfile::tempdir().expect("dir");
+        let sub = dir.path().join("d");
+        let d = Devices::open(&sub.join("devices.json")).expect("open");
+        let phone = Phone::new();
+        let secret = d.start_pairing("", false, NOW).expect("code");
+        let id = phone.pair(&d, &secret, NOW).expect("pairs").id;
+        // The disk refuses from now on.
+        std::fs::remove_dir_all(&sub).expect("remove");
+        std::fs::write(&sub, b"x").expect("file");
+        assert!(d.remove(&id).is_err());
+        assert!(d.by_link(&phone.link.public()).is_some(), "still paired");
+        let other = Phone::new();
+        let secret = d.start_pairing("", false, NOW).expect("code");
+        assert!(other.pair(&d, &secret, NOW).is_err());
+        assert!(d.by_link(&other.link.public()).is_none(), "not paired");
+        // Nothing to change, nothing to write.
+        assert_eq!(d.remove("nobody").expect("no write"), None);
     }
 }

@@ -9,7 +9,7 @@ a gentler tour, read [How it works](how-it-works.md) first.
 
 | Part | Runs on | Job |
 |---|---|---|
-| `connectd/` | The box | Pairing, the device list, the link (iroh), the box's relay and onion service, introductions, the router's port, the family's own name, the guests' port, Box Desktop's API |
+| `connectd/` | The box | Pairing, the device list, the link (iroh), the box's relay and onion service, introductions, the family's own name, the guests' port, Box Desktop's API |
 | `crates/keys` | Everywhere | Box and device keys; SPAKE2 for laptop pairing; the secret and the sealed messages for introductions |
 | `crates/proto` | Everywhere | What the apps and connectd say to each other |
 | `crates/link` | The apps | Finding the box (home network, introductions), pairing, the connection and its path |
@@ -28,13 +28,13 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `devices.rs` | The device list (`devices.json`): pairing codes, laptops' SPAKE2 steps, removing |
 | `link.rs` | The iroh endpoint on the box's port: pairing (`zoomriya/pair/1`), the link (`zoomriya/link/1`), control and web streams to the box's own web servers |
 | `relay.rs` | iroh's relay on 127.0.0.1, letting in the box and paired devices only |
-| `reach.rs`, `net.rs` | The router's port (portmapper), the outside address, double NAT, the box's lasting IPv6 addresses: what devices are told |
+| `reach.rs`, `net.rs` | The outside address and the box's lasting IPv6 addresses: what devices are told |
 | `away.rs` | Remote access away from home, on or off |
 | `names.rs`, `dns_update.rs` | The family's own name: RFC 2136 updates with a TSIG key, Let's Encrypt through the DNS check, the certificate logs |
-| `guests.rs` | The guests' port (TCP 8443) on the router, checked from outside through Tor; `guests.json` for Photos |
+| `guests.rs` | The guests' port (TCP 8443), checked from outside through Tor; `guests.json` for Photos |
 | `meet.rs` | The box on the public Nostr servers: answers paired devices that want to connect, and sends towards them so the router lets them in (`crates/keys/src/meet.rs` seals the messages) |
 | `web_guests.rs` | Guests' browsers: sealed offers and answers over the same servers, while a guest link is on (`crates/keys/src/guest.rs` seals them) |
-| `webrtc.rs` | Their connections: one UDP socket, str0m, and requests passed on to the gateway's guests-only site |
+| `webrtc.rs`, `webrtc/` | Their connections: one UDP socket and str0m (`webrtc.rs`, `sockets.rs`), each guest (`session.rs`), addresses in offers and answers (`sdp.rs`), and requests passed on to the gateway's guests-only site (`forward.rs`) |
 | `api.rs` | Box Desktop's API on a Unix socket (group `zoomriya-connect-api`) |
 
 ### Its API
@@ -44,7 +44,7 @@ a gentler tour, read [How it works](how-it-works.md) first.
 | `GET /v1/status` | Devices, connections, pairing, how the box is reached, Tor, remote access, the port |
 | `GET /v1/devices`, `DELETE /v1/devices/{id}`, `POST /v1/devices/{id}/name` | The device list |
 | `POST /v1/pairing`, `DELETE /v1/pairing` | Pairing codes |
-| `PUT /v1/away` | Remote access on or off |
+| `PUT /v1/away` | Remote access on or off; Tor runs only while it is on |
 | `GET`, `PUT`, `DELETE /v1/names` | The family's own name (the key is never shown) |
 | `GET /v1/guests` | The guests' port, and whether the box listens for guests' browsers |
 
@@ -58,7 +58,8 @@ device and changing the own name ask for the password again
 |---|---|---|
 | `box.key` | The box key | connectd |
 | `devices.json` | Paired devices and their keys | connectd |
-| `meet.key` | The secret for introductions | connectd, and every paired device |
+| `meet-box.key` | The box's own secret for introductions; each device gets one made from it for that device alone | connectd |
+| `meet.key` | The one secret earlier versions gave every device; deleted once each has its own | connectd, and devices from before |
 | `away.json`, `names.json` | Remote access; the own name and its DNS key | connectd |
 | `tor/`, `tor-cache/` | Tor's state (the onion service's key) and cache | connectd |
 | `acme.json`, `certificates.json` | The Let's Encrypt account; the certificates it asked for | connectd |

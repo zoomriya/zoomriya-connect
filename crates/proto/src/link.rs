@@ -49,6 +49,9 @@ pub enum ToBox {
     },
     /// What iroh measured on the last connections, for Box Desktop.
     Report(ConnectionReport),
+    /// The device saved the secret for introductions it got in
+    /// [`FromBox::Welcome`].
+    Kept,
     /// The device is being removed from the laptop: the box forgets it, and
     /// closes its connections.
     Unpair,
@@ -63,6 +66,15 @@ pub enum FromBox {
         /// Where the device can reach the box directly next time: home, IPv6,
         /// a forwarded port.
         addrs: Vec<SocketAddr>,
+        /// The device's own secret for introductions, base64url, until it
+        /// says it has it ([`ToBox::Kept`]): earlier boxes gave every device
+        /// the same one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meet_secret: Option<String>,
+        /// The box's onion address, once known: a device paired while remote
+        /// access was off did not get it then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        onion: Option<String>,
     },
     /// The box's addresses changed.
     Addrs {

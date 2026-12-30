@@ -14,7 +14,7 @@
 //! | `GET /v1/names` | The family's own name: its records, the certificate, the CAA record to add, problems (never the key) |
 //! | `PUT /v1/names` `{domain, dns, acme_dns}` | Sets the family's own name and its DNS key (crate::names) |
 //! | `DELETE /v1/names` | Forgets them |
-//! | `GET /v1/guests` | The guests' door: opened by the router, reachable and only the album viewer from outside (crate::guests) |
+//! | `GET /v1/guests` | The guests' door: reachable and only the album viewer from outside (crate::guests) |
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -102,7 +102,7 @@ struct Status {
     tor: bool,
     /// Whether paired devices may reach the box away from home.
     away: bool,
-    /// The box's UDP port, for the router steps.
+    /// The box's UDP port.
     port: u16,
 }
 
@@ -120,7 +120,7 @@ async fn status(State(ctx): State<Shared>) -> Response {
         pairing: ctx.devices.pairing_open(crate::now())
             || ctx.devices.laptop_pairing_open(crate::now()),
         reach: ctx.reach.lock().map(|r| r.clone()).unwrap_or_default(),
-        tor: ctx.onion.lock().is_ok_and(|o| o.is_some()),
+        tor: ctx.tor().is_some(),
         away: ctx.away.on(),
         port: ctx.cfg.port,
     })
@@ -244,7 +244,7 @@ async fn set_away(State(ctx): State<Shared>, Json(r): Json<SetAway>) -> Response
     if !r.on
         && let Ok(mut reach) = ctx.reach.lock()
     {
-        reach.published.clear();
+        *reach = crate::reach::Reach::default();
     }
     let cut = if r.on {
         0

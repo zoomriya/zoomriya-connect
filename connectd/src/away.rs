@@ -5,20 +5,19 @@
 //! |---|---|
 //! | The public servers | The box leaves them, unless a guest link is on: nobody away is introduced |
 //! | Connections | Only over the home network; others are closed at once |
-//! | The box's relay | Lets in the box only |
+//! | The box's relay | Lets in the box only, and Tor stops |
+//! | The box's address | Nobody is asked for it (STUN) |
 //!
 //! Pairing and use at home go on as before.
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 #[derive(Serialize, Deserialize)]
 struct File {
@@ -28,7 +27,7 @@ struct File {
 /// Whether paired devices may reach the box away from home. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Away {
-    on: Arc<AtomicBool>,
+    on: Arc<watch::Sender<bool>>,
     file: Option<PathBuf>,
 }
 
@@ -36,7 +35,7 @@ impl Default for Away {
     /// On, kept nowhere: tests.
     fn default() -> Self {
         Self {
-            on: Arc::new(AtomicBool::new(true)),
+            on: Arc::new(watch::Sender::new(true)),
             file: None,
         }
     }
@@ -55,14 +54,19 @@ impl Away {
             Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
         };
         Ok(Self {
-            on: Arc::new(AtomicBool::new(on)),
+            on: Arc::new(watch::Sender::new(on)),
             file: Some(file.to_path_buf()),
         })
     }
 
     /// Whether it is on now.
     pub fn on(&self) -> bool {
-        self.on.load(Ordering::Relaxed)
+        *self.on.borrow()
+    }
+
+    /// To follow it being turned on and off.
+    pub fn subscribe(&self) -> watch::Receiver<bool> {
+        self.on.subscribe()
     }
 
     /// Turns it on or off, and keeps the choice.
@@ -70,7 +74,7 @@ impl Away {
         if let Some(f) = &self.file {
             crate::files::write_private(f, &serde_json::to_vec(&File { on })?)?;
         }
-        self.on.store(on, Ordering::Relaxed);
+        self.on.send_replace(on);
         Ok(())
     }
 }

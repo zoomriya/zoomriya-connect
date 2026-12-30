@@ -12,7 +12,7 @@ use hickory_proto::{
     op::{Message, OpCode, Query, ResponseCode, UpdateMessage},
     rr::{
         DNSClass, Name, RData, Record, RecordType, TSigner,
-        rdata::{A, AAAA, TXT, tsig::TsigAlgorithm},
+        rdata::{AAAA, TXT, tsig::TsigAlgorithm},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -51,8 +51,6 @@ fn sha256() -> String {
 /// What a record holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
-    /// An IPv4 address.
-    A(std::net::Ipv4Addr),
     /// An IPv6 address.
     Aaaa(std::net::Ipv6Addr),
     /// Text: the certificate authority's check.
@@ -62,7 +60,6 @@ pub enum Value {
 impl Value {
     fn rdata(&self) -> Result<RData> {
         Ok(match self {
-            Self::A(a) => RData::A(A(*a)),
             Self::Aaaa(a) => RData::AAAA(AAAA(*a)),
             Self::Txt(t) => RData::TXT(TXT::try_new(std::iter::once(t.clone().into_bytes()))?),
         })

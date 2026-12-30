@@ -101,8 +101,7 @@ async fn a_phone_from_pairing_to_removal() {
     let devices = Arc::new(Devices::open(&dir.path().join("devices.json")).expect("devices"));
     let box_key = SecretKey::generate();
     let web = web_server().await;
-    let meet_secret = zoomriya_keys::secret::MeetSecret::generate().expect("secret");
-    let secret_b64 = meet_secret.to_b64();
+    let own_secret = zoomriya_keys::secret::MeetSecret::generate().expect("secret");
     let link = Link::start(
         box_key.clone(),
         LinkConfig {
@@ -115,9 +114,9 @@ async fn a_phone_from_pairing_to_removal() {
             }],
             pairing_from_loopback: true,
             relay: None,
-            onion: None,
+            onion: Arc::default(),
             away: crate::away::Away::default(),
-            meet_secret: Some(meet_secret.clone()),
+            meet_secret: Some(own_secret.clone()),
         },
         devices.clone(),
     )
@@ -173,8 +172,8 @@ async fn a_phone_from_pairing_to_removal() {
     assert!(!addrs.is_empty(), "where to reach the box directly");
     assert_eq!(
         meet_secret,
-        Some(secret_b64.clone()),
-        "how to find it from away"
+        Some(own_secret.for_device(&link_key.public()).to_b64()),
+        "how to find it from away, with a secret of its own"
     );
     assert!(devices.by_link(&link_key.public()).is_some());
     conn.close(0u32.into(), b"done");
@@ -222,7 +221,7 @@ async fn a_phone_from_pairing_to_removal() {
 #[tokio::test]
 async fn a_laptop_pairs_with_the_short_code() {
     use zoomriya_link::{
-        client::Client,
+        client::{Client, Known},
         device::SoftKey,
         pair::{self, PairError},
     };
@@ -243,7 +242,7 @@ async fn a_laptop_pairs_with_the_short_code() {
             }],
             pairing_from_loopback: true,
             relay: None,
-            onion: None,
+            onion: Arc::default(),
             away: crate::away::Away::default(),
             meet_secret: None,
         },
@@ -298,10 +297,13 @@ async fn a_laptop_pairs_with_the_short_code() {
     let client = Client::new(
         ep,
         box_key.public(),
-        paired.addrs,
+        Known {
+            addrs: paired.addrs,
+            meet_secret: None,
+            onion: None,
+        },
         None,
-        None,
-        Arc::new(|_| {}),
+        Arc::new(|_| true),
     );
     let (mut send, mut recv) = client.web("desktop").await.expect("stream");
     send.write_all(b"hello").await.expect("body");
@@ -312,11 +314,81 @@ async fn a_laptop_pairs_with_the_short_code() {
         .expect("in time")
         .expect("reply");
     assert_eq!(reply, "Anna's laptop|hello");
-    assert!(client.connected().await);
+    assert!(client.connected());
 
     // Uninstalling: the laptop asks the box to forget it, and is cut off.
     let me = listed.link.0;
     client.unpair().await.expect("the box forgot it");
     assert!(devices.by_link(&me).is_none());
-    assert!(!client.connected().await);
+    assert!(!client.connected());
+}
+
+/// A browser gives up a request before the box has read any of it: the
+/// link, and everything else on it, goes on.
+#[tokio::test]
+async fn a_request_given_up_does_not_end_the_link() {
+    zoomriya_link::use_crypto();
+    let dir = tempfile::tempdir().expect("dir");
+    let devices = Arc::new(Devices::open(&dir.path().join("devices.json")).expect("devices"));
+    let web = web_server().await;
+    let link = Link::start(
+        SecretKey::generate(),
+        LinkConfig {
+            bind: vec!["127.0.0.1:0".parse().expect("addr")],
+            targets: vec![Target {
+                name: "gateway".into(),
+                unix: None,
+                tcp: Some(web),
+                proxy_protocol: true,
+            }],
+            pairing_from_loopback: true,
+            relay: None,
+            onion: Arc::default(),
+            away: crate::away::Away::default(),
+            meet_secret: None,
+        },
+        devices.clone(),
+    )
+    .await
+    .expect("link");
+    let key = SecretKey::generate();
+    let phone = Phone {
+        chip: zoomriya_keys::new_test_chip(),
+    };
+    let secret = devices
+        .start_pairing("Phone", false, crate::now())
+        .expect("code");
+    let req = PairRequest {
+        secret,
+        device_key: BASE64URL_NOPAD
+            .encode(phone.chip.verifying_key().to_sec1_point(true).as_bytes()),
+        link: key.public().into(),
+        link_sig: phone.sig(&key.public()),
+        name: "phone".into(),
+    };
+    devices
+        .pair(&req, &key.public(), crate::now())
+        .expect("paired");
+    let ep = endpoint(&key).await;
+    let conn = ep
+        .connect(link.router.endpoint().addr(), LINK_ALPN)
+        .await
+        .expect("connects");
+    for _ in 0..5 {
+        // One given up at once, and one that never says what it is.
+        let (mut send, _recv) = conn.open_bi().await.expect("stream");
+        send.write_all(&[STREAM_WEB]).await.expect("kind");
+        send.reset(0u32.into()).expect("reset");
+        let (_silent, _recv) = conn.open_bi().await.expect("stream");
+        let (mut send, mut recv) = conn.open_bi().await.expect("stream");
+        send.write_all(&[STREAM_WEB, 7]).await.expect("kind");
+        send.write_all(b"gatewayhello").await.expect("body");
+        send.finish().expect("finish");
+        let mut reply = String::new();
+        tokio::time::timeout(Duration::from_secs(5), recv.read_to_string(&mut reply))
+            .await
+            .expect("in time")
+            .expect("the link goes on");
+        assert_eq!(reply, "Phone|hello");
+    }
 }

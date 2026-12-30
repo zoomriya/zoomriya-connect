@@ -37,8 +37,28 @@ pub fn link_start(page: &str, key: &GuestKey) -> String {
     format!("{page}#{}.", key.public_b64())
 }
 
-/// Whether Photos has a guest link anyone could open now.
-async fn any_active(ctx: &Ctx) -> Result<bool> {
+/// What Photos says about its guest links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Links {
+    /// One that anyone could open now.
+    active: bool,
+    /// No link at all, not even one that is off or has expired and may come
+    /// back.
+    none: bool,
+}
+
+impl Links {
+    fn read(v: &serde_json::Value) -> Self {
+        Self {
+            active: v["active"] == json!(true),
+            // A Photos that does not say may have some.
+            none: v["any"] == json!(false),
+        }
+    }
+}
+
+/// Asks Photos about its guest links.
+async fn links(ctx: &Ctx) -> Result<Links> {
     let req = hyper::Request::get("/api/v1/guest/active")
         .header(hyper::header::HOST, "guests")
         .body(Full::default())?;
@@ -47,7 +67,7 @@ async fn any_active(ctx: &Ctx) -> Result<bool> {
         anyhow::ensure!(res.status().is_success(), "Photos said {}", res.status());
         let body = res.into_body().collect().await?.to_bytes();
         let v: serde_json::Value = serde_json::from_slice(&body)?;
-        Ok(v["active"] == json!(true))
+        Ok(Links::read(&v))
     };
     tokio::time::timeout(Duration::from_secs(5), ask)
         .await
@@ -58,9 +78,21 @@ async fn any_active(ctx: &Ctx) -> Result<bool> {
 pub async fn keep(ctx: Arc<Ctx>) {
     let mut serving: Option<tokio::task::JoinSet<()>> = None;
     let mut active = false;
+    // Whether links may be out there with the guest key as it is.
+    let mut key_used = true;
     loop {
-        match any_active(&ctx).await {
-            Ok(a) => active = a,
+        match links(&ctx).await {
+            Ok(l) => {
+                active = l.active;
+                if !l.none {
+                    key_used = true;
+                } else if key_used {
+                    match ctx.renew_guest_key() {
+                        Ok(()) => key_used = false,
+                        Err(e) => warn!("a new guest key: {e:#}"),
+                    }
+                }
+            }
             // Photos restarting is no reason to cut guests off.
             Err(e) => debug!("guest links: {e:#}"),
         }
@@ -99,7 +131,7 @@ impl Drop for Topics<'_> {
 }
 
 async fn serve(ctx: &Arc<Ctx>) -> Result<()> {
-    let key = &ctx.guest_key;
+    let key = &ctx.guest_key();
     // Off the servers' topics however this ends.
     let _topics = Topics(ctx);
     let mut got = ctx.meet.got.subscribe();
@@ -114,7 +146,7 @@ async fn serve(ctx: &Arc<Ctx>) -> Result<()> {
             r = &mut webrtc => return r,
             _ = new_day.tick() => {
                 ctx.meet.guests.send_if_modified(|t| {
-                    let now = meet::three_days(|d| key.topic(d));
+                    let now = meet::topics(|d| key.topic(d));
                     let changed = *t != now;
                     *t = now;
                     changed
@@ -176,6 +208,28 @@ async fn serve(ctx: &Arc<Ctx>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_key_changes_only_when_no_link_is_left() {
+        let read = |v| Links::read(&v);
+        assert!(read(json!({ "active": false, "any": false })).none);
+        assert!(!read(json!({ "active": false, "any": true })).none);
+        assert!(!read(json!({ "active": false })).none, "an earlier Photos");
+        let dir = tempfile::tempdir().expect("dir");
+        let open = || {
+            Ctx::open(crate::config::Config {
+                data_dir: dir.path().into(),
+                ..Default::default()
+            })
+            .expect("ctx")
+        };
+        let ctx = open();
+        let before = ctx.guest_key().public_b64();
+        ctx.renew_guest_key().expect("renewed");
+        let after = ctx.guest_key().public_b64();
+        assert_ne!(before, after);
+        assert_eq!(open().guest_key().public_b64(), after, "kept");
+    }
 
     #[test]
     fn a_link_keeps_its_secret_from_the_website() {

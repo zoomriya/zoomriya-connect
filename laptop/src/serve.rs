@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bytes::Bytes;
 use data_encoding::BASE64URL_NOPAD;
 use http::{HeaderValue, Request, Response, StatusCode, header};
@@ -51,6 +51,19 @@ pub const DESKTOP_HOST: &str = "zoomriyabox.localhost";
 const COOKIE: &str = "zoomriya_laptop";
 /// How long a launch link works.
 const LAUNCH_LIFETIME: Duration = Duration::from_secs(120);
+
+/// The wait after a connection could not be taken.
+const ACCEPT_AGAIN: Duration = Duration::from_millis(200);
+/// How soon the page saying the box cannot be reached tries again, in seconds.
+const PAGE_AGAIN: &str = "5";
+
+/// Whether an address could not be listened on because this laptop has no
+/// IPv6, not because somebody else has the port.
+fn no_ipv6(e: &std::io::Error) -> bool {
+    // "Address family not supported": Linux, macOS, Windows.
+    e.kind() == std::io::ErrorKind::AddrNotAvailable
+        || matches!(e.raw_os_error(), Some(97 | 47 | 10047))
+}
 
 /// A stream to one of the box's web servers.
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
@@ -363,11 +376,14 @@ impl<U: Upstream> Server<U> {
             }
             Err(e) => {
                 debug!("forwarding: {e:#}");
-                page(
+                let mut r = page(
                     StatusCode::BAD_GATEWAY,
                     "Your box cannot be reached",
                     "The ZOOMRIYA app keeps trying. Check that this laptop is online, and that the box is on.",
-                )
+                );
+                r.headers_mut()
+                    .insert(header::REFRESH, HeaderValue::from_static(PAGE_AGAIN));
+                r
             }
         }
     }
@@ -404,7 +420,9 @@ impl<U: Upstream> Server<U> {
     }
 
     /// Takes the port on the laptop's loopback addresses. Fails when it is
-    /// taken: most likely the app is already running.
+    /// taken on either: most likely the app is already running, and if it is
+    /// another program, browsers would show its pages under our names. Only a
+    /// laptop without IPv6 does without `[::1]`.
     pub async fn bind(&self) -> Result<Vec<tokio::net::TcpListener>> {
         let mut listeners = Vec::new();
         for ip in [
@@ -413,14 +431,17 @@ impl<U: Upstream> Server<U> {
         ] {
             match tokio::net::TcpListener::bind(SocketAddr::new(ip, self.port)).await {
                 Ok(l) => listeners.push(l),
-                Err(e) => warn!("listening on {ip}: {e}"),
+                Err(e) if ip.is_ipv6() && no_ipv6(&e) => debug!("no IPv6 here: {e}"),
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "port {} is taken on {ip}: is the ZOOMRIYA app already running?",
+                            self.port
+                        )
+                    });
+                }
             }
         }
-        anyhow::ensure!(
-            !listeners.is_empty(),
-            "port {} is taken: is the ZOOMRIYA app already running?",
-            self.port
-        );
         Ok(listeners)
     }
 
@@ -444,8 +465,15 @@ impl<U: Upstream> Server<U> {
     /// Serves one listener.
     pub async fn accept(self: Arc<Self>, listener: tokio::net::TcpListener) {
         loop {
-            let Ok((tcp, _)) = listener.accept().await else {
-                continue;
+            let tcp = match listener.accept().await {
+                Ok((tcp, _)) => tcp,
+                Err(e) => {
+                    // Out of files, say: trying again at once would only keep
+                    // the processor busy.
+                    warn!("a browser's connection: {e}");
+                    tokio::time::sleep(ACCEPT_AGAIN).await;
+                    continue;
+                }
             };
             let me = self.clone();
             tokio::spawn(async move {
@@ -704,5 +732,19 @@ mod tests {
             .expect("in time")
             .expect("echo");
         assert_eq!(&back, b"ping");
+    }
+
+    #[tokio::test]
+    async fn another_program_on_either_address_is_noticed() {
+        for ip in ["127.0.0.1", "[::1]"] {
+            let Ok(other) = tokio::net::TcpListener::bind(format!("{ip}:0")).await else {
+                continue; // no IPv6 here
+            };
+            let port = other.local_addr().expect("addr").port();
+            let s = Server::new(FakeBox::start().await, "s3cret".into(), port);
+            assert!(s.bind().await.is_err(), "{ip} is taken");
+            drop(other);
+            assert!(!s.bind().await.expect("free now").is_empty());
+        }
     }
 }
